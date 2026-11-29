@@ -701,3 +701,13 @@ def test_subs_saved_with_lineup(client):
     assert r.status_code == 200 and r.json()["subs"] == {"home": [["성현", "진원랑"]]} and r.json()["lineup"] == {}
     r = client.patch(url, json={"lineup": {"home": ["성현", "진원랑"]}})
     assert r.json()["subs"] == {"home": [["성현", "진원랑"]]} and r.json()["lineup"] == {"home": ["성현", "진원랑"]}
+
+
+def test_learn_scores_piece_inside_long_piece_span():
+    """이름 없는 조각이 어떤 선수의 긴 조각 시간대 '사이'에 끼어 있어도(같은 장면엔 없음) 점수를 낸다 (예전엔 0으로 나누기 오류)."""
+    from app.services.name_learning import Piece, Player, _scores
+    long = Piece("L", {1, 2, 3, 100, 101}, 0.0, 100.0, 5.0, (0.3, 0.3), None)
+    pc = Piece("U", {50, 51, 52}, 40.0, 60.0, 3.0, (0.3, 0.3), None)
+    pl = Player("갑", "L", [long], set(long.frames))
+    sc = _scores(pc, {"갑": pl}, 1.0)
+    assert sc and sc[0][1] == "갑" and sc[0][2]["gap"] == 0.0

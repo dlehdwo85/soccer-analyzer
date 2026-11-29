@@ -138,7 +138,8 @@ def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[P
         ga = min(q.t0 for q in after) - pc.t1 if after else None
         # 틀: 앞뒤로 그 선수가 안 보이던 시간(조각 길이를 뺀 여유). 한쪽만 있으면 그쪽 틈만 본다
         gaps = [g for g in (gb, ga) if g is not None]
-        gap = sum(max(g, 0.0) for g in gaps) / len(gaps)
+        # 그 선수의 긴 조각이 이 조각 앞뒤에 걸쳐 있으면(같은 장면엔 없고 그 사이 틈에 끼어 있음) 틈은 0으로 본다
+        gap = sum(max(g, 0.0) for g in gaps) / len(gaps) if gaps else 0.0
         # 경기에서 빠진(교체) 선수: 앞이나 뒤로 확인된 조각이 하나도 없고 멀리 떨어져 있으면 불리
         edge = 0.0 if (before and after) else 1.0
         # 자리: 그 무렵(앞뒤 NEAR_S초) 확인된 조각들의 평균 자리
