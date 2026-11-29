@@ -208,20 +208,23 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   // 상자가 안 보이는 사람: 상대 팀으로 잘못 잡혔거나 제외된 조각일 수 있다 → 숨긴 상자도 흐리게 보여 주고 우리 팀으로 옮긴다
   const [showOthers, setShowOthers] = useState(false)
   const [otherPick, setOtherPick] = useState<string | null>(null)
-  const others = useMemo(() => {
-    if (k == null || !showOthers) return [] as { tid: string; p: PlayerRow; box: Box }[]
-    const out: { tid: string; p: PlayerRow; box: Box }[] = []
-    for (const [tid, box] of byK.get(k) ?? []) {
-      const h = head.get(tid)
-      if (h && (h.p.excluded || h.p.team !== us)) out.push({ tid, p: h.p, box })
-    }
-    return out
-  }, [k, byK, head, showOthers, us])
   // 옷 색이 우리 팀인데 상대 팀으로 잡힌 조각(또는 반대) — 상자가 안 보이는 선수의 가장 흔한 원인
   const [suspects, setSuspects] = useState<{ track_id: string; team: Team; looks_like: Team; secs: number }[]>([])
   useEffect(() => {
     api.teamSuspects(matchId).then(r => setSuspects(r.items)).catch(() => setSuspects([]))
   }, [matchId, result.players])
+  // 상대 팀 상자를 다 보이면 화면이 어지럽다 → 우리 팀 색인데 상대 팀으로 잡힌 조각과 제외된 조각만 점선으로 보인다
+  const suspectIds = useMemo(() => new Set(suspects.filter(x => x.looks_like === us).map(x => x.track_id)), [suspects, us])
+  const others = useMemo(() => {
+    if (k == null || !showOthers) return [] as { tid: string; p: PlayerRow; box: Box }[]
+    const out: { tid: string; p: PlayerRow; box: Box }[] = []
+    for (const [tid, box] of byK.get(k) ?? []) {
+      const h = head.get(tid)
+      if (!h || !(h.p.excluded || h.p.team !== us)) continue
+      if (h.p.excluded || suspectIds.has(tid) || tid === otherPick) out.push({ tid, p: h.p, box })
+    }
+    return out
+  }, [k, byK, head, showOthers, us, suspectIds, otherPick])
   const [suspectIdx, setSuspectIdx] = useState(0)
   const nextSuspect = () => {
     if (!suspects.length || !overlay) return
@@ -444,7 +447,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         )}
         <label className="flex items-center gap-1.5 text-xs text-ink-400 cursor-pointer">
           <input type="checkbox" checked={showOthers} onChange={e => { setShowOthers(e.target.checked); setOtherPick(null) }} />
-          상자 없는 사람 찾기(상대 팀·제외 상자도 보기)
+          상자 없는 사람 찾기(우리 팀 색인데 상대 팀·제외로 잡힌 상자만)
         </label>
         {startK != null && k !== startK && (
           <button type="button" className="btn-ghost !px-2.5 !py-1.5 text-xs" onClick={() => seekK(startK)}>시작 장면으로</button>
