@@ -217,6 +217,26 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     }
     return out
   }, [k, byK, head, showOthers, us])
+  // 옷 색이 우리 팀인데 상대 팀으로 잡힌 조각(또는 반대) — 상자가 안 보이는 선수의 가장 흔한 원인
+  const [suspects, setSuspects] = useState<{ track_id: string; team: Team; looks_like: Team; secs: number }[]>([])
+  useEffect(() => {
+    api.teamSuspects(matchId).then(r => setSuspects(r.items)).catch(() => setSuspects([]))
+  }, [matchId, result.players])
+  const [suspectIdx, setSuspectIdx] = useState(0)
+  const nextSuspect = () => {
+    if (!suspects.length || !overlay) return
+    const s = suspects[suspectIdx % suspects.length]
+    setSuspectIdx(i => i + 1)
+    const rows = overlay.tracks?.[s.track_id]
+    if (!rows?.length) return
+    seekK(rows[Math.floor(rows.length / 2)][0])
+    if (s.team === us) {
+      setTimeout(() => pickBox(s.track_id), 400)
+    } else {
+      setShowOthers(true)
+      setOtherPick(s.track_id)
+    }
+  }
   const [busyOther, setBusyOther] = useState(false)
   const claimOther = async (tid: string, p: PlayerRow) => {
     setBusyOther(true)
@@ -416,6 +436,12 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           title="넣으신 이름을 바탕으로, 같은 시간에 다른 자리에 없던 선수·그 무렵 있던 자리·옷 색으로 이름 없는 조각의 이름을 추정합니다">
           {learning ? '배우는 중…' : '넣은 이름으로 나머지 추정'}
         </button>
+        {suspects.length > 0 && (
+          <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs !border-amber-400/60 !text-amber-300" onClick={nextSuspect}
+            title="옷 색이 자기 팀보다 반대 팀에 가까운 조각을 하나씩 보여 줍니다. 팀이 잘못 잡혔으면 옮기세요">
+            팀 색이 다른 조각 {suspects.length}개 · 보기
+          </button>
+        )}
         <label className="flex items-center gap-1.5 text-xs text-ink-400 cursor-pointer">
           <input type="checkbox" checked={showOthers} onChange={e => { setShowOthers(e.target.checked); setOtherPick(null) }} />
           상자 없는 사람 찾기(상대 팀·제외 상자도 보기)

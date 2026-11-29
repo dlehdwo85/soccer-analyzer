@@ -353,3 +353,38 @@ def swap_pieces(db: Session, match: Match, a_id: str, b_id: str) -> None:
             if g.merged_into == piece.merged_into and g.auto_merged and g is not piece:
                 if len(mine & {x[0] for x in tracks.get(g.track_id, [])}) > GK_OVERLAP_FRAMES:
                     g.merged_into, g.auto_merged = None, False
+
+
+# ── 팀 색이 반대 팀에 가까운 조각 (팀을 잘못 본 조각) ─────────────────────────
+
+TEAM_COLOR_MARGIN = 10.0
+
+
+def team_color_suspects(db: Session, match: Match, min_s: float = 3.0) -> List[Dict]:
+    """관측된 옷 색이 자기 팀보다 반대 팀 색에 확실히(TEAM_COLOR_MARGIN) 가까운 조각. 골키퍼·심판·제외 조각은 뺀다.
+    예: 3경기 2쿼터 정건(하늘색)이 바모스(검정)로 잡혀 월넛 화면에 상자가 안 보였다 — 월넛 3, 바모스 33."""
+    refs = _kit_refs(match)
+    if "home" not in refs or "away" not in refs:
+        return []
+    rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).all()
+    heads = _heads(rows)
+    by_id = {r.track_id: r for r in rows}
+    out = []
+    for r in rows:
+        h = by_id[heads[r.track_id]]
+        if r.excluded or h.excluded or not r.color_hex or (r.label or "").endswith("_gk") or (h.label or "").endswith("_gk"):
+            continue
+        secs = float((_loads(r.stats_json, {}) or {}).get("seconds_tracked") or 0)
+        if secs < min_s:
+            continue
+        try:
+            lab = C.rgb_to_lab(np.array([C.hex_to_rgb(r.color_hex)], dtype=float))[0]
+        except (ValueError, TypeError):
+            continue
+        team = h.team
+        other = "away" if team == "home" else "home"
+        own_d, other_d = float(C.delta_e(lab, refs[team])[0]), float(C.delta_e(lab, refs[other])[0])
+        if other_d + TEAM_COLOR_MARGIN < own_d:
+            out.append({"track_id": r.track_id, "team": team, "looks_like": other, "secs": round(secs, 1),
+                        "own_d": round(own_d, 1), "other_d": round(other_d, 1)})
+    return sorted(out, key=lambda x: -x["secs"])

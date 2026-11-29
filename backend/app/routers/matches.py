@@ -528,6 +528,13 @@ def learn_names(match_id: int, team: str = Query(default="home", pattern="^(home
     return {"eval": ev, **res, "applied": apply}
 
 
+@router.get("/{match_id}/players/team-suspects")
+def team_suspects(match_id: int, db: Session = Depends(get_db)):
+    """옷 색이 자기 팀보다 반대 팀에 확실히 가까운 조각 — 팀을 잘못 본 것일 수 있다(선수 정리에서 옮기기)."""
+    from app.services.roster_service import team_color_suspects
+    return {"items": team_color_suspects(db, _get(db, match_id))}
+
+
 @router.post("/{match_id}/players/swap")
 def swap_players(match_id: int, body: SwapRequest, db: Session = Depends(get_db)):
     """같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (다시 부르면 되돌아간다)."""

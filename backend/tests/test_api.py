@@ -711,3 +711,24 @@ def test_learn_scores_piece_inside_long_piece_span():
     pl = Player("갑", "L", [long], set(long.frames))
     sc = _scores(pc, {"갑": pl}, 1.0)
     assert sc and sc[0][1] == "갑" and sc[0][2]["gap"] == 0.0
+
+
+def test_team_color_suspects(client):
+    """옷 색이 반대 팀 색에 확실히 가까운 조각을 찾는다 (골키퍼는 뺀다)."""
+    import json
+    m = client.post("/api/matches", json={"title": "팀 색", "home_team_color": "#a4c5ca", "away_team_color": "#33311e"}).json()
+    url = f"/api/matches/{m['id']}"
+    client.post(f"{url}/analyze", json={"mode": "sample", "max_seconds": 300})
+    away = [p["track_id"] for p in client.get(f"{url}/result").json()["players"] if p["team"] == "away" and not p["minor"]]
+    db, rows = _rows(m["id"])
+    from app.models import Match
+    meta = json.loads(db.get(Match, m["id"]).result_meta_json or "{}")
+    meta["snapped_colors"] = {"home": "#a4c5ca", "away": "#33311e"}
+    db.get(Match, m["id"]).result_meta_json = json.dumps(meta)
+    for t in away:
+        rows[t].color_hex, rows[t].label, rows[t].merged_into = "#33311e", "away", None
+    rows[away[0]].color_hex = "#99b5be"                       # 하늘색인데 원정으로 잡혔다
+    rows[away[1]].color_hex, rows[away[1]].label = "#99b5be", "away_gk"   # 골키퍼는 다른 색이어도 된다
+    db.commit(); db.close()
+    items = client.get(f"{url}/players/team-suspects").json()["items"]
+    assert [x["track_id"] for x in items] == [away[0]] and items[0]["looks_like"] == "home"

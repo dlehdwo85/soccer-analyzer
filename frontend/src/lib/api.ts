@@ -148,6 +148,9 @@ export const api = {
   learnNames: (id: number, team: Team, apply: boolean) =>
     req<{ suggested: number; unknown: number; applied: boolean; eval: { tested: number; top1: number } & Record<string, unknown> }>(
       `/api/matches/${id}/players/learn-names?team=${team}&apply=${apply}`, json('POST')),
+  /** 옷 색이 자기 팀보다 반대 팀 색에 확실히 가까운 조각 (팀을 잘못 본 조각) */
+  teamSuspects: (id: number) =>
+    req<{ items: { track_id: string; team: Team; looks_like: Team; secs: number }[] }>(`/api/matches/${id}/players/team-suspects`),
   /** 같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (같은 두 조각으로 다시 부르면 되돌아간다) */
   swapPlayers: (id: number, a: string, b: string) =>
     req<{ ok: boolean }>(`/api/matches/${id}/players/swap`, json('POST', { a, b })),
