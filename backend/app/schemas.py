@@ -171,6 +171,11 @@ class SwapRequest(BaseModel):
     b: str
 
 
+class ConfirmRequest(BaseModel):
+    # 경기 화면 한 장면에서 '전부 맞음'으로 확정할 추정(물음표) 조각들
+    track_ids: List[str] = Field(default_factory=list, max_length=40)
+
+
 class MergeRequest(BaseModel):
     target: str
     sources: List[str] = Field(min_length=1)

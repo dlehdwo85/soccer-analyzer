@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Match, MatchEvent, MatchPlayer
-from app.schemas import (AIMatchSummaryOut, AIReportOut, AnalyzeRequest, CalibrationIn, EventCreate, EventUpdate, MatchCreate, MatchOut, SwapRequest,
+from app.schemas import (AIMatchSummaryOut, AIReportOut, AnalyzeRequest, CalibrationIn, EventCreate, EventUpdate, MatchCreate, MatchOut, SwapRequest, ConfirmRequest,
                          MatchUpdate, MergeRequest, PlayerUpdate, StatusOut, VideoUrlBody)
 from app.services import ai_match_service, ai_report_service, analysis_service
 from app.services.ai_report_service import build_player_context, context_basis
@@ -487,7 +487,8 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
             def secs(r: MatchPlayer) -> float:
                 return float(json.loads(r.stats_json or "{}").get("seconds_tracked") or 0)
             for r in drop_conflicting_guesses(members):
-                r.merged_into, r.auto_merged = None, False     # 짐작으로 붙었던, 확인된 선수와 시간이 겹치는 조각
+                # 짐작으로 붙었던, 확인된 선수와 시간이 겹치는 조각 (예전 이름이 남아 있으면 같은 이름의 딴 선수로 되살아난다)
+                r.merged_into, r.auto_merged, r.display_name, r.jersey_number = None, False, None, None
             db.flush()   # 세션이 autoflush=False라, 아래 자식 조회가 떼어 낸 조각을 다시 끌어오지 않게
             group = [p, *same]
             target = max(group, key=secs)
@@ -502,6 +503,23 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
                 target.jersey_number = next((g.jersey_number for g in group if g.jersey_number is not None), None)
             merged_into = target.track_id
         db.flush()
+        # 마지막 점검: 합친 뒤 이 조각과 같은 선수로 묶인 확인된 조각이 같은 장면에 함께 보이면 안 된다
+        # (위 검사는 대표끼리만 본다 — 묶음 안쪽 조각과 겹쳐 같은 이름이 한 장면에 둘 생기던 문제)
+        from app.services.roster_service import _detach_piece, same_person_clash
+        clash = same_person_clash(db, _get(db, match_id), p) if "display_name" in data else []
+        if clash and not data.get("force"):
+            db.rollback()
+            raise HTTPException(409, f"'{p.display_name}'(으)로 확인된 다른 조각이 같은 화면 다른 자리에 함께 보입니다. "
+                                     f"한 사람이 두 곳에 있을 수 없으니, 그 장면에서 누가 '{p.display_name}'인지 확인하세요.")
+        if clash:
+            all_rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match_id).all()
+            for r in clash:
+                was_head = not r.merged_into
+                lead = _detach_piece(db, match_id, r, all_rows)
+                r.display_name, r.jersey_number = None, None
+                if was_head and lead is not None and merged_into == r.track_id:
+                    merged_into = lead.track_id
+            db.flush()
         from app.services.roster_service import attach_gk_guesses
         attach_gk_guesses(db, _get(db, match_id), _player(db, match_id, merged_into or p.track_id))
     db.commit()
@@ -545,6 +563,15 @@ def swap_players(match_id: int, body: SwapRequest, db: Session = Depends(get_db)
         raise HTTPException(400, str(e))
     db.commit()
     return {"ok": True}
+
+
+@router.post("/{match_id}/players/confirm")
+def confirm_players(match_id: int, body: ConfirmRequest, db: Session = Depends(get_db)):
+    """한 장면의 추정(물음표) 조각을 한 번에 확정한다. 이미 확인된 같은 선수와 한 장면에 겹치는 조각은 건너뛴다."""
+    from app.services.roster_service import confirm_guesses
+    res = confirm_guesses(db, _get(db, match_id), body.track_ids)
+    db.commit()
+    return {"ok": True, **res}
 
 
 @router.post("/{match_id}/players/merge")

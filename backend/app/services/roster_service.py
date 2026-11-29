@@ -390,3 +390,60 @@ def team_color_suspects(db: Session, match: Match, min_s: float = 3.0) -> List[D
             out.append({"track_id": r.track_id, "team": team, "looks_like": other, "secs": round(secs, 1),
                         "own_d": round(own_d, 1), "other_d": round(other_d, 1)})
     return sorted(out, key=lambda x: -x["secs"])
+
+
+# ── 장면 단위 확인: 물음표(추정) 조각 여러 개를 한 번에 확정 ────────────────────
+
+def _frames_of(tracks: Dict, tid: str) -> set:
+    return {x[0] for x in tracks.get(tid, [])}
+
+
+def confirm_guesses(db: Session, match: Match, track_ids: List[str], tol_s: float = OVERLAP_TOL_S) -> Dict:
+    """경기 화면의 한 장면에서 사람이 보고 '전부 맞음'을 눌렀다 → 그 장면의 추정(물음표) 조각을 확인된 조각으로 바꾼다.
+    그 선수의 이미 확인된 조각과 같은 장면에 함께 보이는 조각은 건너뛴다(둘 중 하나는 다른 사람).
+    확정한 조각과 같은 장면에 함께 보이는, 같은 선수의 다른 추정 조각은 그 선수일 수 없으니 떼어 낸다."""
+    rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).all()
+    by_id = {r.track_id: r for r in rows}
+    heads = _heads(rows)
+    overlay = _overlay(match) or {}
+    tracks, step = overlay.get("tracks") or {}, float(overlay.get("step") or 0) or 1.0
+    done, skipped, dropped = [], [], 0
+    for tid in track_ids:
+        r = by_id.get(tid)
+        if r is None or not r.merged_into or not r.auto_merged or r.excluded:
+            continue
+        head = by_id[heads[tid]]
+        if not head.display_name or head.excluded:
+            continue
+        mine = _frames_of(tracks, tid)
+        group = [x for x in rows if heads[x.track_id] == head.track_id and x is not r]
+        if any(len(mine & _frames_of(tracks, x.track_id)) * step > tol_s
+               for x in group if x is head or not x.auto_merged):
+            skipped.append(tid)
+            continue
+        r.merged_into, r.auto_merged = head.track_id, False
+        done.append(tid)
+        for x in group:
+            if x.auto_merged and x is not head and len(mine & _frames_of(tracks, x.track_id)) * step > tol_s:
+                x.merged_into, x.auto_merged, x.display_name, x.jersey_number = None, False, None, None
+                dropped += 1
+    return {"confirmed": done, "skipped": skipped, "dropped": dropped}
+
+
+def same_person_clash(db: Session, match: Match, p: MatchPlayer, tol_s: float = OVERLAP_TOL_S) -> List[MatchPlayer]:
+    """p와 같은 선수로 묶인 '확인된' 조각 중 p와 같은 장면에 함께 보이는 것 (묶음 안쪽·여러 단계로 묶인 조각까지 본다).
+    이름을 합칠 때의 검사는 대표끼리만 보아, 묶음 안에서 같은 이름이 한 장면에 둘 생기는 일이 있었다."""
+    try:
+        overlay = _overlay(match) or {}
+    except (ValueError, TypeError, OSError):      # 위치 데이터가 깨진 경기: 장면 겹침을 볼 수 없으니 점검을 건너뛴다
+        return []
+    rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).all()
+    heads = _heads(rows)
+    tracks, step = overlay.get("tracks") or {}, float(overlay.get("step") or 0) or 1.0
+    mine = _frames_of(tracks, p.track_id)
+    if not mine or p.track_id not in heads:
+        return []
+    h = heads[p.track_id]
+    return [x for x in rows if x is not p and x.track_id != p.track_id and heads[x.track_id] == h and not x.excluded
+            and (x.track_id == h or not x.auto_merged)
+            and len(mine & _frames_of(tracks, x.track_id)) * step > tol_s]

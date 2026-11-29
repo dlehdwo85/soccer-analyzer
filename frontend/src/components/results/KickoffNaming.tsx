@@ -1,6 +1,6 @@
 'use client'
 import { RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Pause, Play, SkipForward } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { MatchResult, Overlay, PlayerRow, RosterEntry, Team } from '@/lib/types'
@@ -268,24 +268,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       setBusyOther(false)
     }
   }
-  // 이름 배우기: 넣은 이름으로 나머지 조각의 이름을 추정(물음표)으로 붙인다
+  // 이름 배우기(넣은 이름으로 나머지 조각의 이름을 물음표로 추정)는 '다음 장면'을 누를 때 자동으로 돈다
   const [learning, setLearning] = useState(false)
-  const learn = async () => {
-    setLearning(true)
-    try {
-      const r = await api.learnNames(matchId, us, true)
-      await onChanged()
-      const sure = r.eval['margin>=1.0'] as { precision?: number; n?: number } | undefined
-      toast.success(`확인 안 된 조각 ${r.unknown}개를 다시 보고 ${r.suggested}개에 추정 이름(물음표)을 붙였습니다`
-        + (r.cleared ? `, 이제 맞을 수 없는 추정 ${r.cleared}개는 뗐습니다` : '') + '. '
-        + `넣으신 이름 ${r.eval.tested}개를 가리고 맞혀 보니 자신 있는 추정은 ${Math.round((sure?.precision ?? r.eval.top1) * 100)}% 맞았습니다. `
-        + `같은 시간에 두 조각이 한 이름을 두고 다투면 붙이지 않으니, 그런 조각은 직접 넣어 주세요`, { duration: 14000 })
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setLearning(false)
-    }
-  }
 
   const pickBox = (id: string) => {
     setActive(id)
@@ -310,21 +294,69 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     for (let d = 0; d < 30; d++) if (byK.has(target + d)) return seekK(target + d)
     seekK(target)
   }
-  // 이름 없는 조각을 오래 보인 것부터, 그다음 물음표 조각을 하나씩 보여 준다. 이름을 넣지 않고 넘긴 조각은 한 바퀴 돌 때까지 다시 고르지 않는다
+  // 장면 단위로 정리한다: 조각을 하나씩 찾아다니지 않고, 확인 안 된 조각(이름 없음·물음표·겹침)이 가장 많이 보이는 장면으로 간다.
+  // 가기 전에 지금까지 넣은 이름으로 나머지를 다시 추정해 두어(자동), 다음 장면에서는 대부분 '전부 맞음' 한 번이면 된다.
+  // 보고 넘긴 조각은 한 바퀴 돌 때까지 다시 고르지 않는다
   const [visited, setVisited] = useState<Set<string>>(new Set())
-  const nextUnnamed = () => {
-    if (!todo.length) return toast.message(`확인할 ${usName} 조각이 없습니다`)
-    let pick = todo.find(x => !visited.has(x.tid))
-    if (!pick) {
-      pick = todo[0]
-      setVisited(new Set([pick.tid]))
-    } else {
-      const id = pick.tid
-      setVisited(v => new Set(v).add(id))
+  const [wantNext, setWantNext] = useState(0)
+  const nextScene = async () => {
+    setLearning(true)
+    try {
+      await api.learnNames(matchId, us, true)
+      await onChanged()
+    } catch (e) {
+      toast.error(`이름 추정은 건너뛰었습니다: ${(e as Error).message}`)
+    } finally {
+      setLearning(false)
     }
-    const target = pick
-    seekK(target.k)
-    setTimeout(() => pickBox(target.tid), 400)
+    setWantNext(n => n + 1)
+  }
+  useEffect(() => {
+    if (!wantNext || !overlay) return
+    if (!todo.length) { toast.message(`확인할 ${usName} 조각이 없습니다`); return }
+    const secs = new Map(todo.map(x => [x.tid, x.secs]))
+    const every = Math.max(1, Math.round(1 / overlay.step))
+    const pickScene = (skip: Set<string>) => {
+      let best: number | null = null, bestScore = 0, tids: string[] = []
+      for (const kk of Array.from(byK.keys())) {
+        if (kk % every) continue
+        let score = 0
+        const here: string[] = []
+        for (const x of seenAt(kk)) {
+          const s = secs.get(x.tid)
+          if (s == null || skip.has(x.tid) || isNamed(x)) continue
+          score += Math.min(s, 120) + 10
+          here.push(x.tid)
+        }
+        if (score > bestScore) { best = kk; bestScore = score; tids = here }
+      }
+      return { best, tids }
+    }
+    let nv = new Set(visited)
+    let r = pickScene(nv)
+    if (r.best == null) { nv = new Set(); r = pickScene(nv) }
+    if (r.best == null) return
+    r.tids.forEach(t => nv.add(t))
+    setVisited(nv)
+    seekK(r.best)
+    toast.message(`이 장면에서 확인할 ${usName} 조각 ${r.tids.length}개`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantNext])
+  // 이 장면의 물음표(추정)를 한 번에 확정
+  const sceneGuesses = seen.filter(x => x.guessed && !!x.p.display_name)
+  const [confirming, setConfirming] = useState(false)
+  const confirmScene = async () => {
+    setConfirming(true)
+    try {
+      const r = await api.confirmPlayers(matchId, sceneGuesses.map(x => x.tid))
+      await onChanged()
+      toast.success(`이 장면의 물음표 ${r.confirmed.length}개를 확정했습니다`
+        + (r.skipped.length ? ` (${r.skipped.length}개는 같은 이름의 확인된 조각과 한 장면에 겹쳐 건너뜀)` : ''))
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setConfirming(false)
+    }
   }
   /** 서버가 알려 준 시각(겹침 오류 등)의 장면으로 */
   const seekTime = (t: number) => {
@@ -363,14 +395,14 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           <span className="text-ink-500"> — 이름 없는 조각에 이름을 넣으면, 자동 정리가 같은 사람으로 묶어 둔 다른 장면에도 물음표로 따라 붙습니다.</span>
         </p>
       )}
-      <p className="text-xs text-ink-500">
-        경기 시작 무렵 선수가 가장 많이 보이는 장면입니다. {usName} 선수에만 상자가 그려집니다.
-        다른 팀 선수가 {usName}(으)로 잘못 잡혀 있으면 오른쪽 칸에서 &lsquo;{teamInfo(result.match, us === 'home' ? 'away' : 'home').name} 선수&rsquo;를 눌러 옮기세요.
-        상자를 누르고 오른쪽 칸에서 <b>명단의 이름을 누르면</b> 바로 저장됩니다. 이름은 <b>이 장면의 그 사람</b>에게 붙습니다.
-        이름 뒤에 물음표가 붙은 상자는 카메라가 끊긴 뒤 자동으로 이어 붙여 본 추정이라, 맞으면 &lsquo;맞음&rsquo;, 틀리면 다른 이름을 누르세요.
-        두 사람 이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;(이 장면에 이미 있는 이름)을 누르면 맞바뀝니다.
-        &lsquo;확인할 조각&rsquo; 버튼은 이름 없는 조각을 오래 보인 것부터, 그다음 물음표 조각을 하나씩 보여 줍니다. 이름을 넣거나 &lsquo;맞음&rsquo;을 누를 때마다 하나씩 줄어듭니다. 우리 선수인데 상자가 없으면 &lsquo;상자 없는 사람 찾기&rsquo;를 켜고 점선 상자를 눌러 옮기세요.
-        이름을 어느 정도 넣었으면 &lsquo;넣은 이름으로 나머지 추정&rsquo;을 누르면 남은 조각에 이름이 물음표로 붙습니다.
+      <ol className="text-xs text-ink-400 list-decimal pl-4 space-y-0.5">
+        <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 상자를 누르고 오른쪽 칸에서 명단의 이름을 누릅니다. 이름은 이 장면의 그 사람에게 붙습니다.</li>
+        <li>화면의 물음표 이름이 모두 맞으면 <b className="text-ink-200">&lsquo;이 장면 물음표 전부 맞음&rsquo;</b>을 한 번 누릅니다.</li>
+        <li><b className="text-ink-200">&lsquo;다음 장면&rsquo;</b>을 누르면 넣은 이름으로 나머지를 다시 추정하고, 확인할 사람이 가장 많은 장면으로 갑니다.</li>
+      </ol>
+      <p className="text-[11px] text-ink-500">
+        이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;을 누르면 맞바뀝니다. 빨간 &lsquo;겹침&rsquo;은 한 장면에 같은 이름이 둘인 것이라, 맞는 쪽 칸에서 &lsquo;이 사람이 맞음&rsquo;을 누르세요.
+        다른 팀 선수가 {usName}(으)로 잡혀 있으면 오른쪽 칸의 &lsquo;{teamInfo(result.match, us === 'home' ? 'away' : 'home').name} 선수&rsquo;, 우리 선수인데 상자가 없으면 &lsquo;상자 없는 사람 찾기&rsquo;를 쓰세요.
       </p>
 
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-3 space-y-3 lg:space-y-0">
@@ -466,13 +498,16 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={() => step(5)} disabled={k == null}>
           5초<ChevronRight className="w-4 h-4" />
         </button>
-        <button type="button" className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={nextUnnamed} disabled={k == null || !todo.length}
-          title="이름 없는 조각을 오래 보인 것부터, 그다음 물음표(추정) 조각을 하나씩 보여 줍니다">
-          <SkipForward className="w-4 h-4" />{todo.length ? `확인할 조각 ${todo.length}개 · 다음` : '확인할 조각 없음'}
-        </button>
-        <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={learn} disabled={learning}
-          title="넣으신 이름을 바탕으로, 같은 시간에 다른 자리에 없던 선수·그 무렵 있던 자리·옷 색으로 이름 없는 조각의 이름을 추정합니다">
-          {learning ? '배우는 중…' : '넣은 이름으로 나머지 추정'}
+        {sceneGuesses.length > 0 && !playing && (
+          <button type="button" className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={confirmScene} disabled={confirming}
+            title="화면의 물음표 이름이 모두 맞는지 보고 누르면 한 번에 확정됩니다. 틀린 사람은 먼저 그 칸에서 다른 이름을 누르세요">
+            <Check className="w-4 h-4" />{confirming ? '확정하는 중…' : `이 장면 물음표 ${sceneGuesses.length}개 전부 맞음`}
+          </button>
+        )}
+        <button type="button" className={cn('!px-2.5 !py-1.5 text-xs', sceneGuesses.length > 0 ? 'btn-secondary' : 'btn-primary')}
+          onClick={nextScene} disabled={k == null || !todo.length || learning}
+          title="넣은 이름으로 나머지를 다시 추정한 뒤, 확인 안 된 조각이 가장 많이 보이는 장면으로 갑니다">
+          <SkipForward className="w-4 h-4" />{learning ? '추정하는 중…' : todo.length ? `다음 장면 (확인할 조각 ${todo.length}개)` : '확인할 조각 없음'}
         </button>
         {suspects.length > 0 && (
           <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs !border-amber-400/60 !text-amber-300" onClick={nextSuspect}
@@ -635,8 +670,13 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
             </div>
           </div>
         )}
-        {s.dup && (
-          <p className="text-[11px] text-red-300">이 장면에 &lsquo;{p.display_name}&rsquo;이(가) 둘입니다. 다른 사람이면 다른 이름을 누르세요</p>
+        {s.dup && p.display_name && (
+          <div className="rounded border border-red-500/40 bg-red-500/10 p-1.5 space-y-1.5">
+            <p className="text-[11px] text-red-200">이 장면에 &lsquo;{p.display_name}&rsquo;이(가) 둘입니다. 이 사람이 맞으면 아래를, 아니면 다른 이름을 누르세요.</p>
+            <button type="button" className="btn-primary !py-0.5 !px-2 text-xs" disabled={busy} onClick={() => pick(p.display_name!, true)}>
+              이 사람이 {p.display_name} 맞음 (다른 쪽은 이름 빼기)
+            </button>
+          </div>
         )}
         <div className="flex flex-wrap gap-1" role="group" aria-label="명단에서 이름 고르기">
           {names.map(n => {

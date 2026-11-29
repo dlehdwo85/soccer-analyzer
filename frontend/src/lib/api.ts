@@ -154,6 +154,10 @@ export const api = {
   /** 같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (같은 두 조각으로 다시 부르면 되돌아간다) */
   swapPlayers: (id: number, a: string, b: string) =>
     req<{ ok: boolean }>(`/api/matches/${id}/players/swap`, json('POST', { a, b })),
+  /** 한 장면의 추정(물음표) 조각을 한 번에 확정한다. 같은 이름의 확인된 조각과 한 장면에 겹치는 것은 건너뛴다 */
+  confirmPlayers: (id: number, trackIds: string[]) =>
+    req<{ ok: boolean; confirmed: string[]; skipped: string[]; dropped: number }>(
+      `/api/matches/${id}/players/confirm`, json('POST', { track_ids: trackIds })),
   unmergePlayer: (id: number, trackId: string) =>
     req<{ ok: boolean }>(`/api/matches/${id}/players/${encodeURIComponent(trackId)}/unmerge`, json('POST')),
 

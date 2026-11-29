@@ -743,6 +743,49 @@ def test_learn_skips_name_contested_by_two_pieces(client):
     assert u2 not in ei["merged_from"] and (u1 == ei["track_id"] or u1 in ei["merged_from"])
 
 
+def test_confirm_scene_guesses_and_block_same_name_twice_in_scene(client):
+    """장면 단위 확인: 물음표 조각 여러 개를 한 번에 확정한다. 확정한 조각과 같은 장면의 다른 추정은 떼어 낸다.
+    그리고 여러 단계로 묶인 조각(대표의 자식의 자식)과 같은 장면에 겹쳐도 같은 이름이 둘 확정되지 않는다(409, force면 다른 쪽 이름을 뺌)."""
+    import json
+    from app.models import Match
+    from app.services.result_service import pack_overlay
+    m = client.post("/api/matches", json={"title": "장면 확인"}).json()
+    url = f"/api/matches/{m['id']}"
+    client.post(f"{url}/analyze", json={"mode": "sample", "max_seconds": 300})
+    home = [p["track_id"] for p in client.get(f"{url}/result").json()["players"] if p["team"] == "home" and not p["minor"]]
+    a1, a2, u, g2 = home[:4]
+    db, rows = _rows(m["id"])
+    for t in (a1, a2, u, g2):
+        rows[t].merged_into, rows[t].auto_merged, rows[t].display_name, rows[t].thumbnail = None, False, None, None
+    fr = lambda a, b, x: [[k, x, 500, x + 20, 560] for k in range(a, b)]   # noqa: E731
+    tracks = {a1: fr(0, 100, 100), u: fr(110, 200, 100), g2: fr(110, 200, 400), a2: fr(210, 300, 100)}
+    db.get(Match, m["id"]).overlay_gz = pack_overlay({"v": 1, "w": 1920, "h": 1080, "start_s": 0, "step": 0.2,
+                                                      "n": 300, "tracks": tracks, "ball": []})
+    db.commit(); db.close()
+    for t in (a1, a2):
+        assert client.patch(f"{url}/players/{t}", json={"display_name": "에이"}).status_code == 200
+    ei = lambda: next(p for p in client.get(f"{url}/result").json()["players"] if p["display_name"] == "에이")   # noqa: E731
+    head = ei()["track_id"]
+    kid = a2 if head == a1 else a1
+    db, rows = _rows(m["id"])
+    for t in (u, g2):                                        # 둘 다 에이의 추정(물음표), 서로 같은 장면
+        rows[t].merged_into, rows[t].auto_merged = head, True
+    db.commit(); db.close()
+    r = client.post(f"{url}/players/confirm", json={"track_ids": [u, g2]}).json()
+    assert r["confirmed"] == [u] and r["dropped"] == 1
+    e = ei()
+    assert u in e["merged_from"] and u not in e["guessed_from"] and g2 not in e["merged_from"]
+    # g2가 에이의 자식(kid)의 자식으로 '확인됨' 상태로 묶여 있다 — 대표끼리만 보는 검사는 못 본다
+    db, rows = _rows(m["id"])
+    rows[u].merged_into, rows[u].auto_merged = None, False
+    rows[g2].merged_into, rows[g2].auto_merged = kid, False
+    db.commit(); db.close()
+    assert client.patch(f"{url}/players/{u}", json={"display_name": "에이"}).status_code == 409
+    assert client.patch(f"{url}/players/{u}", json={"display_name": "에이", "force": True}).status_code == 200
+    e = ei()
+    assert (u == e["track_id"] or u in e["merged_from"]) and g2 not in e["merged_from"] and g2 != e["track_id"]
+
+
 def test_subs_saved_with_lineup(client):
     """교체 저장: [나간, 들어온]. 같은 이름끼리는 버리고, 명단을 고쳐도 교체는 남는다."""
     m = client.post("/api/matches", json={"title": "교체"}).json()

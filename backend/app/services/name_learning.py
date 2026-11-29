@@ -230,7 +230,7 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
             for kid in db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id,
                                                     MatchPlayer.merged_into == r.track_id).all():
                 if kid.track_id not in assigned:
-                    kid.merged_into, kid.auto_merged = None, False
+                    kid.merged_into, kid.auto_merged, kid.display_name, kid.jersey_number = None, False, None, None
             r.merged_into, r.auto_merged = head_id, True
             assigned.add(r.track_id)
     # 새로 붙이지 못한 예전 추정 중, 그 이름이 이제는 될 수 없는 것(그 이름의 확인된 조각과 같은 장면에 함께 보임,
@@ -246,7 +246,7 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
         if name in players and name not in {n for _, n, _ in _scores(pc, players, step)}:
             cleared += 1
             if apply:
-                r.merged_into, r.auto_merged = None, False
+                r.merged_into, r.auto_merged, r.display_name, r.jersey_number = None, False, None, None
     if apply:
         db.commit()
     return {"suggested": len(done), "unknown": len(unknown), "cleared": cleared, "items": done}
