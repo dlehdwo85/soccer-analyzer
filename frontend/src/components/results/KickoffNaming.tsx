@@ -112,30 +112,36 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   /** 이 팀 선수가 화면에 보인 시간 중 이름 확인 / 추정(물음표) / 이름 없음 비율, 그리고 이름 없는 조각 목록(오래 보인 것부터).
    *  장면으로 세면 대부분의 장면에 이름 없는 상자가 하나쯤 있어 끝이 안 보인다 — 조각으로 세어 남은 개수를 보여 준다.
    *  3초도 안 보인 아주 짧은 조각은 빼고 센다 */
-  const { progress, todo } = useMemo(() => {
+  const { progress, todo, unnamedN, guessN } = useMemo(() => {
     let named = 0, guessed = 0, none = 0
     const frames = new Map<string, number[]>()
+    const guessFrames = new Map<string, number[]>()
+    const add = (m: Map<string, number[]>, tid: string, k: number) => {
+      let a = m.get(tid)
+      if (!a) m.set(tid, (a = []))
+      a.push(k)
+    }
     for (const k of Array.from(byK.keys()).sort((a, b) => a - b)) {
       for (const x of seenAt(k)) {
         if (isNamed(x)) named++
-        else if (x.guessed && x.p.display_name) guessed++
-        else {
-          none++
-          let a = frames.get(x.tid)
-          if (!a) frames.set(x.tid, (a = []))
-          a.push(k)
-        }
+        else if (x.guessed && x.p.display_name) { guessed++; add(guessFrames, x.tid, k) }
+        else { none++; add(frames, x.tid, k) }
       }
     }
     const step = overlay?.step ?? 1
-    const todo = Array.from(frames.entries())
-      .filter(([, ks]) => ks.length * step >= 3)
-      .map(([tid, ks]) => ({ tid, k: ks[Math.floor(ks.length / 2)], secs: ks.length * step }))
+    const list = (m: Map<string, number[]>, guess: boolean) => Array.from(m.entries())
+      .filter(([tid, ks]) => ks.length * step >= 3 && !(guess && frames.has(tid)))
+      .map(([tid, ks]) => ({ tid, k: ks[Math.floor(ks.length / 2)], secs: ks.length * step, guess }))
       .sort((a, b) => b.secs - a.secs)
+    // 확인할 조각 = 이름 없는 것(오래 보인 것부터) + 물음표(추정). 사람이 이름을 넣거나 '맞음'을 누를 때마다 하나씩 준다.
+    // (이름 없는 조각만 세면, 이름을 확인할 때 같은 장면의 틀린 추정이 튕겨 나와 '이름 없음'이 되어 수가 줄지 않아 보였다)
+    const unn = list(frames, false), gs = list(guessFrames, true)
     const t = named + guessed + none
     return {
       progress: t ? { named: Math.round((100 * named) / t), guessed: Math.round((100 * guessed) / t), none: Math.round((100 * none) / t) } : null,
-      todo,
+      todo: [...unn, ...gs],
+      unnamedN: unn.length,
+      guessN: gs.length,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [byK, head])
@@ -170,6 +176,11 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   const [frameTick, setFrameTick] = useState(0)
   const [videoError, setVideoError] = useState(false)
   const timeOf = (kk: number) => (overlay ? overlay.start_s + kk * overlay.step : 0)
+  // 경기 시간(이 분석 영상의 시작부터) — 재생 중에도 따라간다
+  const off = result.meta.start_s ?? 0
+  const total = Math.max(0, result.meta.duration_s ?? 0)
+  const [clock, setClock] = useState<number | null>(null)
+  useEffect(() => { if (k != null) setClock(timeOf(k) - off) }, [k])  // eslint-disable-line react-hooks/exhaustive-deps
   const kOf = (t: number) => (overlay ? Math.round((t - overlay.start_s) / overlay.step) : 0)
 
   const seekK = (kk: number) => {
@@ -205,6 +216,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     [k, byK, head])
   const [active, setActive] = useState<string | null>(null)
   const cards = useRef(new Map<string, HTMLElement>())
+  const list = useRef<HTMLUListElement>(null)
   // 상자가 안 보이는 사람: 상대 팀으로 잘못 잡혔거나 제외된 조각일 수 있다 → 숨긴 상자도 흐리게 보여 주고 우리 팀으로 옮긴다
   const [showOthers, setShowOthers] = useState(false)
   const [otherPick, setOtherPick] = useState<string | null>(null)
@@ -263,8 +275,11 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     try {
       const r = await api.learnNames(matchId, us, true)
       await onChanged()
-      toast.success(`이름 없는 조각 ${r.unknown}개 중 ${r.suggested}개에 추정 이름(물음표)을 붙였습니다. `
-        + `넣으신 이름 ${r.eval.tested}개를 가리고 맞혀 본 정확도 ${Math.round(r.eval.top1 * 100)}%. 맞으면 '맞음'을 눌러 주세요`, { duration: 12000 })
+      const sure = r.eval['margin>=1.0'] as { precision?: number; n?: number } | undefined
+      toast.success(`확인 안 된 조각 ${r.unknown}개를 다시 보고 ${r.suggested}개에 추정 이름(물음표)을 붙였습니다`
+        + (r.cleared ? `, 이제 맞을 수 없는 추정 ${r.cleared}개는 뗐습니다` : '') + '. '
+        + `넣으신 이름 ${r.eval.tested}개를 가리고 맞혀 보니 자신 있는 추정은 ${Math.round((sure?.precision ?? r.eval.top1) * 100)}% 맞았습니다. `
+        + `같은 시간에 두 조각이 한 이름을 두고 다투면 붙이지 않으니, 그런 조각은 직접 넣어 주세요`, { duration: 14000 })
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -274,12 +289,19 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
 
   const pickBox = (id: string) => {
     setActive(id)
-    const el = cards.current.get(id)
-    if (el) {
-      // 넓은 화면에서는 오른쪽 목록 안에서만 움직여 경기 화면이 계속 보이게
-      el.scrollIntoView({ behavior: 'smooth', block: window.matchMedia('(min-width: 1024px)').matches ? 'nearest' : 'center' })
+    const go = (tries: number) => {
+      const el = cards.current.get(id), ul = list.current
+      if (!el || !ul) return void (tries > 0 && setTimeout(() => go(tries - 1), 150))
+      if (ul.scrollHeight > ul.clientHeight + 4) {
+        // 넓은 화면: 오른쪽 목록 안에서만 움직여 고른 선수 칸을 목록 맨 위에 둔다(경기 화면은 그대로 보인다)
+        const top = el.getBoundingClientRect().top - ul.getBoundingClientRect().top + ul.scrollTop - 4
+        ul.scrollTo({ top, behavior: 'smooth' })
+      } else {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
       el.focus({ preventScroll: true })
     }
+    go(4)
   }
 
   const step = (sec: number) => {
@@ -288,10 +310,10 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     for (let d = 0; d < 30; d++) if (byK.has(target + d)) return seekK(target + d)
     seekK(target)
   }
-  // 이름 없는 조각을 오래 보인 것부터 하나씩 보여 준다. 이름을 넣지 않고 넘긴 조각은 한 바퀴 돌 때까지 다시 고르지 않는다
+  // 이름 없는 조각을 오래 보인 것부터, 그다음 물음표 조각을 하나씩 보여 준다. 이름을 넣지 않고 넘긴 조각은 한 바퀴 돌 때까지 다시 고르지 않는다
   const [visited, setVisited] = useState<Set<string>>(new Set())
   const nextUnnamed = () => {
-    if (!todo.length) return toast.message(`이름 없는 ${usName} 조각이 없습니다`)
+    if (!todo.length) return toast.message(`확인할 ${usName} 조각이 없습니다`)
     let pick = todo.find(x => !visited.has(x.tid))
     if (!pick) {
       pick = todo[0]
@@ -327,9 +349,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <p className="font-semibold text-ink-100">경기 화면에서 {usName} 선수 이름 넣기</p>
         <p className="text-xs text-ink-400">
-          <span className="text-ink-200">이름 없는 조각 <span className="num text-amber-300">{todo.length}</span>개 남음</span>
-          {todo.length > 0 && <> (1분 넘게 보인 큰 조각 <span className="num">{todo.filter(x => x.secs >= 60).length}</span>개)</>} ·{' '}
-          {k != null && <>이 장면 <span className="num text-ink-200">{fmtClock(timeOf(k) - (result.meta.start_s ?? 0))}</span> · </>}
+          <span className="text-ink-200">확인할 조각 <span className="num text-amber-300">{todo.length}</span>개 남음</span>
+          {' '}(이름 없음 <span className="num">{unnamedN}</span> · 물음표 <span className="num">{guessN}</span>) ·{' '}
           보이는 {usName} 선수 <span className="num text-ink-200">{seen.length}</span>명 중 이름 <span className="num text-ink-200">{named}</span>명
           · 주전 중 이름 없는 선수 <span className="num text-ink-200">{unnamedMain}</span>명
         </p>
@@ -348,7 +369,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         상자를 누르고 오른쪽 칸에서 <b>명단의 이름을 누르면</b> 바로 저장됩니다. 이름은 <b>이 장면의 그 사람</b>에게 붙습니다.
         이름 뒤에 물음표가 붙은 상자는 카메라가 끊긴 뒤 자동으로 이어 붙여 본 추정이라, 맞으면 &lsquo;맞음&rsquo;, 틀리면 다른 이름을 누르세요.
         두 사람 이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;(이 장면에 이미 있는 이름)을 누르면 맞바뀝니다.
-        &lsquo;이름 없는 조각&rsquo; 버튼은 오래 보인 조각부터 하나씩 보여 줍니다. 우리 선수인데 상자가 없으면 &lsquo;상자 없는 사람 찾기&rsquo;를 켜고 점선 상자를 눌러 옮기세요.
+        &lsquo;확인할 조각&rsquo; 버튼은 이름 없는 조각을 오래 보인 것부터, 그다음 물음표 조각을 하나씩 보여 줍니다. 이름을 넣거나 &lsquo;맞음&rsquo;을 누를 때마다 하나씩 줄어듭니다. 우리 선수인데 상자가 없으면 &lsquo;상자 없는 사람 찾기&rsquo;를 켜고 점선 상자를 눌러 옮기세요.
         이름을 어느 정도 넣었으면 &lsquo;넣은 이름으로 나머지 추정&rsquo;을 누르면 남은 조각에 이름이 물음표로 붙습니다.
       </p>
 
@@ -358,6 +379,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         <video ref={video} src={src} muted playsInline preload="auto" className="absolute inset-0 w-full h-full"
           onLoadedMetadata={() => setMeta(true)}
           onSeeked={() => setFrameTick(t => t + 1)}
+          onTimeUpdate={e => { if (!e.currentTarget.paused) setClock(e.currentTarget.currentTime - off) }}
           onPlay={() => setPlaying(true)} onPause={onPause}
           onError={() => setVideoError(true)} />
         {!playing && seen.map(x => {
@@ -402,10 +424,23 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
             </span>
           </button>
         ))}
+        {clock != null && (
+          <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/70 px-2 py-0.5 text-sm font-semibold text-white num">
+            경기 시간 {fmtClock(clock)}
+          </span>
+        )}
         {(overlay === undefined || k == null) && (
           <p className="absolute inset-0 flex items-center justify-center text-sm text-ink-300">경기 장면을 불러오는 중…</p>
         )}
       </div>
+      {clock != null && total > 0 && (
+        <label className="flex items-center gap-2 text-xs text-ink-400">
+          <span className="num text-ink-200 w-12 text-right">{fmtClock(clock)}</span>
+          <input type="range" className="flex-1 accent-volt" min={0} max={Math.round(total)} step={1} value={Math.round(clock)}
+            aria-label="경기 시간 옮기기" onChange={e => seekTime(Number(e.target.value) + off)} />
+          <span className="num w-12">{fmtClock(total)}</span>
+        </label>
+      )}
       {otherPick && (() => {
         const o = others.find(x => x.tid === otherPick)
         if (!o) return null
@@ -432,8 +467,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           5초<ChevronRight className="w-4 h-4" />
         </button>
         <button type="button" className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={nextUnnamed} disabled={k == null || !todo.length}
-          title="이름 없는 조각을 오래 보인 것부터 하나씩 보여 줍니다">
-          <SkipForward className="w-4 h-4" />{todo.length ? `이름 없는 조각 ${todo.length}개 · 다음` : '이름 없는 조각 없음'}
+          title="이름 없는 조각을 오래 보인 것부터, 그다음 물음표(추정) 조각을 하나씩 보여 줍니다">
+          <SkipForward className="w-4 h-4" />{todo.length ? `확인할 조각 ${todo.length}개 · 다음` : '확인할 조각 없음'}
         </button>
         <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={learn} disabled={learning}
           title="넣으신 이름을 바탕으로, 같은 시간에 다른 자리에 없던 선수·그 무렵 있던 자리·옷 색으로 이름 없는 조각의 이름을 추정합니다">
@@ -457,7 +492,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       </div>
 
       {!playing && seen.length > 0 && (
-        <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 lg:max-h-[560px] lg:overflow-y-auto lg:pr-1 content-start" aria-label="이 장면의 선수">
+        <ul ref={list} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 lg:max-h-[560px] lg:overflow-y-auto lg:pr-1 content-start" aria-label="이 장면의 선수">
           {seen.map(x => (
             <NameRow key={`${x.tid}:${x.p.track_id}:${x.p.display_name ?? ''}:${x.p.jersey_number ?? ''}:${x.guessed}:${x.dup}`}
               matchId={matchId} result={result} s={x} span={spans.get(x.tid)}

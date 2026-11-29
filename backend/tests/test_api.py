@@ -693,6 +693,56 @@ def test_learn_names_suggests_from_confirmed_pieces(client):
     assert u in ei["guessed_from"]
 
 
+def test_learn_skips_name_contested_by_two_pieces(client):
+    """같은 시간대에 함께 보인 이름 없는 조각 둘이 같은 이름을 1순위로 원하면, 확실히 나은 쪽이 없을 때는 어느 쪽에도 붙이지 않는다.
+    (아무 쪽에나 붙이면 사람이 다른 쪽을 확인할 때 추정이 튕겨 나와 이름 없는 조각 수가 줄지 않는다)
+    한쪽이 자리가 확실히 가까우면 그쪽에만 붙인다. 이제 될 수 없는 예전 추정은 떼어 낸다."""
+    import json
+    from app.models import Match
+    from app.services.result_service import pack_overlay
+    m = client.post("/api/matches", json={"title": "다투는 조각"}).json()
+    url = f"/api/matches/{m['id']}"
+    client.post(f"{url}/analyze", json={"mode": "sample", "max_seconds": 300})
+    home = [p["track_id"] for p in client.get(f"{url}/result").json()["players"] if p["team"] == "home" and not p["minor"]]
+    a1, a2, b1, b2, u1, u2 = home[:6]
+
+    def setup(u2_pos):
+        db, rows = _rows(m["id"])
+        pos = {a1: (0.2, 0.3), a2: (0.2, 0.3), u1: (0.2, 0.3), u2: u2_pos, b1: (0.7, 0.7), b2: (0.7, 0.7)}
+        for t in (a1, a2, b1, b2, u1, u2):
+            if t in (u1, u2):
+                rows[t].merged_into, rows[t].auto_merged, rows[t].display_name = None, False, None
+            rows[t].thumbnail = None
+            st = json.loads(rows[t].stats_json or "{}")
+            st["avg_x"], st["avg_y"] = pos[t]
+            rows[t].stats_json = json.dumps(st)
+        fr = lambda a, b, x: [[k, x, 500, x + 20, 560] for k in range(a, b)]   # noqa: E731
+        tracks = {a1: fr(0, 100, 100), u1: fr(110, 200, 100), u2: fr(110, 200, 300), a2: fr(210, 300, 100),
+                  b1: fr(0, 150, 900), b2: fr(160, 300, 900)}
+        db.get(Match, m["id"]).overlay_gz = pack_overlay({"v": 1, "w": 1920, "h": 1080, "start_s": 0, "step": 0.2,
+                                                          "n": 300, "tracks": tracks, "ball": []})
+        db.commit(); db.close()
+
+    setup((0.21, 0.31))
+    for t, n in ((a1, "에이"), (a2, "에이"), (b1, "비"), (b2, "비")):
+        assert client.patch(f"{url}/players/{t}", json={"display_name": n}).status_code == 200
+    r = client.post(f"{url}/players/learn-names?team=home&apply=false").json()
+    assert not {x["track_id"] for x in r["items"]} & {u1, u2}          # 둘이 비슷 → 아무 쪽에도 안 붙임
+    setup((0.8, 0.8))
+    r = client.post(f"{url}/players/learn-names?team=home&apply=true").json()
+    assert {(x["track_id"], x["name"]) for x in r["items"] if x["track_id"] in (u1, u2)} == {(u1, "에이")}
+    # 사람이 u1을 에이로 확인한 뒤에도 u2에 틀린 '에이' 추정이 남아 있으면(같은 장면) 다시 배울 때 떼어 낸다
+    assert client.patch(f"{url}/players/{u1}", json={"display_name": "에이"}).status_code == 200
+    ei = next(p for p in client.get(f"{url}/result").json()["players"] if p["display_name"] == "에이")
+    db, rows = _rows(m["id"])
+    rows[u2].merged_into, rows[u2].auto_merged = ei["track_id"], True
+    db.commit(); db.close()
+    r = client.post(f"{url}/players/learn-names?team=home&apply=true").json()
+    assert r["cleared"] == 1
+    ei = next(p for p in client.get(f"{url}/result").json()["players"] if p["display_name"] == "에이")
+    assert u2 not in ei["merged_from"] and (u1 == ei["track_id"] or u1 in ei["merged_from"])
+
+
 def test_subs_saved_with_lineup(client):
     """교체 저장: [나간, 들어온]. 같은 이름끼리는 버리고, 명단을 고쳐도 교체는 남는다."""
     m = client.post("/api/matches", json={"title": "교체"}).json()

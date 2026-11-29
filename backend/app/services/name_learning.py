@@ -200,14 +200,20 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
     assigned: set = set()
     left = list(unknown)
     while left:
+        scored = [(r, pc, sc) for r, pc in left for sc in [_scores(pc, players, step)] if sc]
         best = None
-        for r, pc in left:
-            sc = _scores(pc, players, step)
-            if not sc:
-                continue
-            margin = sc[1][0] - sc[0][0] if len(sc) > 1 else 99.0
+        for r, pc, sc in scored:
+            s0, name = sc[0][0], sc[0][1]
+            margin = sc[1][0] - s0 if len(sc) > 1 else 99.0
+            # 같은 시간대에 함께 보인 다른 이름 없는 조각도 이 이름이 1순위면, 그 조각보다 확실히 나을 때만 붙인다.
+            # (예: 0~5분에 큰 조각 둘이 남은 이름 '성현' 하나를 두고 다툼 → 예전엔 아무 쪽에나 붙여, 사람이 다른 쪽을
+            #  확인하면 붙였던 추정이 튕겨 나와 이름 없는 조각 수가 줄지 않았다)
+            for r2, pc2, sc2 in scored:
+                if r2 is r or sc2[0][1] != name or len(pc.frames & pc2.frames) * step <= CO_VISIBLE_TOL_S:
+                    continue
+                margin = min(margin, sc2[0][0] - s0)
             if margin >= min_margin and (best is None or margin > best[0]):
-                best = (margin, r, pc, sc[0][1])
+                best = (margin, r, pc, name)
         if best is None:
             break
         margin, r, pc, name = best
@@ -227,6 +233,20 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
                     kid.merged_into, kid.auto_merged = None, False
             r.merged_into, r.auto_merged = head_id, True
             assigned.add(r.track_id)
+    # 새로 붙이지 못한 예전 추정 중, 그 이름이 이제는 될 수 없는 것(그 이름의 확인된 조각과 같은 장면에 함께 보임,
+    # 교체 전후, 골키퍼/필드 불일치)은 떼어 낸다. 아직 될 수 있는 추정은 그대로 둔다(눌러 볼 때마다 이름이 바뀌지 않게).
+    cleared = 0
+    rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).all()
+    by_id = {x.track_id: x for x in rows}
+    heads = _heads(rows)
+    for r, pc in left:
+        if not (r.auto_merged and r.merged_into):
+            continue
+        name = by_id[heads[r.track_id]].display_name
+        if name in players and name not in {n for _, n, _ in _scores(pc, players, step)}:
+            cleared += 1
+            if apply:
+                r.merged_into, r.auto_merged = None, False
     if apply:
         db.commit()
-    return {"suggested": len(done), "unknown": len(unknown), "items": done}
+    return {"suggested": len(done), "unknown": len(unknown), "cleared": cleared, "items": done}

@@ -146,7 +146,7 @@ export const api = {
     req<{ ok: boolean }>(`/api/matches/${id}/players/merge`, json('POST', { target, sources })),
   /** 사람이 넣은 이름으로 이름 없는 조각의 이름을 추정(물음표)한다. eval은 확인된 조각을 가리고 맞혀 본 정확도 */
   learnNames: (id: number, team: Team, apply: boolean) =>
-    req<{ suggested: number; unknown: number; applied: boolean; eval: { tested: number; top1: number } & Record<string, unknown> }>(
+    req<{ suggested: number; unknown: number; cleared?: number; applied: boolean; eval: { tested: number; top1: number } & Record<string, unknown> }>(
       `/api/matches/${id}/players/learn-names?team=${team}&apply=${apply}`, json('POST')),
   /** 옷 색이 자기 팀보다 반대 팀 색에 확실히 가까운 조각 (팀을 잘못 본 조각) */
   teamSuspects: (id: number) =>
