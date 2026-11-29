@@ -26,7 +26,7 @@ from app.services.roster_service import _overlay, _thumb_appearance
 from app.vision import color as C
 
 MIN_PIECE_S = 3.0          # 이보다 짧게 보인 조각은 추정하지 않는다
-CO_VISIBLE_TOL_S = 1.0     # 이만큼 넘게 같은 장면에 함께 보이면 다른 사람
+CO_VISIBLE_TOL_S = 3.0     # 이만큼 넘게 같은 장면에 함께 보이면 다른 사람 (추적 끝의 짧은 옮겨 붙음은 봐준다)
 NEAR_S = 90.0              # 자리 비교에 쓰는 '그 무렵' 범위
 W_GAP, W_POS, W_APP, W_EDGE = 0.005, 5.0, 0.15, 1.0
 # 1등과 2등 점수 차이가 이만큼 넘을 때만 추정으로 붙인다: 3경기 2쿼터 가리고 맞히기에서 절반을 92%로 맞혔다

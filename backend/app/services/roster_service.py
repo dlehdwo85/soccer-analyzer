@@ -198,7 +198,9 @@ def undo_auto_roster(db: Session, match: Match) -> int:
 
 # ── 이름으로 합칠 때 같은 시간에 두 곳에 있는지 확인 ─────────────────────────────
 
-OVERLAP_TOL_S = 1.0
+# 같은 장면에 이만큼 넘게 함께 보이면 다른 사람. 추적이 끝날 무렵 몇 초 다른 사람에게 옮겨 붙는 일이 흔해(3경기 2쿼터 정건 2.3초)
+# 1초로는 같은 사람의 이어진 조각까지 막았다
+OVERLAP_TOL_S = 3.0
 
 
 def _span(r: MatchPlayer):
