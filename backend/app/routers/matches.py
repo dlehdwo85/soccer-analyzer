@@ -521,6 +521,10 @@ def learn_names(match_id: int, team: str = Query(default="home", pattern="^(home
         res = name_learning.learn(db, m, team, apply=apply, min_margin=min_margin)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except Exception as e:   # noqa: BLE001 — 처리 안 된 서버 오류는 CORS 머리글 없이 나가 브라우저에 'Failed to fetch'로만 보인다
+        logger.exception("이름 추정 실패 (경기 %s)", match_id)
+        db.rollback()
+        raise HTTPException(500, f"이름 추정 중 서버 오류: {type(e).__name__}: {e}")
     return {"eval": ev, **res, "applied": apply}
 
 
