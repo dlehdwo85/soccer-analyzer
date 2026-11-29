@@ -809,14 +809,173 @@ def test_learn_scores_piece_inside_long_piece_span():
     assert sc and sc[0][1] == "갑" and sc[0][2]["gap"] == 0.0
 
 
-def test_subs_that_contradict_confirmed_names_are_not_applied():
-    """교체 [나간, 들어온] 기록이 확인된 이름과 어긋나면(나간 선수가 들어온 선수의 첫 장면 뒤에도 확인돼 있음) 쓰지 않고 알려 준다."""
-    from app.services.name_learning import Piece, Player, _usable_subs
-    out_p = Player("성현", "A", [Piece("A", set(), 0.0, 600.0, 600.0, None, None), Piece("A2", set(), 900.0, 1100.0, 200.0, None, None)])
-    in_p = Player("진원랑", "B", [Piece("B", set(), 620.0, 700.0, 80.0, None, None)])
-    assert _usable_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]]) == ([], [["성현", "진원랑"]])
+def test_subs_that_contradict_confirmed_names_keep_the_sub_and_list_the_pieces():
+    """교체 [나간, 들어온] 기록이 확인된 이름과 어긋나도(나간 선수가 들어온 선수의 첫 장면 뒤에도 확인돼 있음) 교체는 그대로 쓴다:
+    어긋나는 시간이 가장 적은 시각을 교체 시각으로 보고, 어긋난 조각은 바꾸지 않고 목록으로 알려 준다."""
+    from app.services.name_learning import Piece, Player, _apply_subs
+    out_p = Player("성현", "A", [Piece("A", set(), 0.0, 600.0, 600.0, None, None), Piece("A2", set(), 900.0, 950.0, 50.0, None, None)])
+    in_p = Player("진원랑", "B", [Piece("B", set(), 620.0, 700.0, 80.0, None, None), Piece("B2", set(), 1200.0, 1500.0, 300.0, None, None)])
+    bad = _apply_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]])
+    assert len(bad) == 1 and bad[0]["out"] == "성현" and bad[0]["in"] == "진원랑"
+    assert [q["track_id"] for q in bad[0]["pieces"]] == ["A2"] and 600.0 <= bad[0]["at_s"] <= 620.0
+    assert in_p.not_before is not None and in_p.not_before <= 620.0 and out_p.not_after >= 600.0   # 교체 앞뒤로는 그대로 붙을 수 있다
     out_p.pieces.pop()
-    assert _usable_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]]) == ([["성현", "진원랑"]], [])
+    assert _apply_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]]) == []
+    # 한쪽만 확인돼 있어도 반대쪽의 시간을 묶는다(배치만 아는 이름이 후보가 될 때)
+    solo = Player("진원랑", "")
+    _apply_subs({"성현": out_p, "진원랑": solo}, [["성현", "진원랑"]])
+    assert solo.not_before == 600.0 - 3.0
+
+
+def _scene_match(client, title, tracks, pos=None):
+    """샘플 경기의 우리 팀 조각 몇 개에 화면 상자(tracks: 이름표 → [[프레임, x], ...] 구간들)를 새로 입힌다. step 0.2초."""
+    import json
+    from app.models import Match
+    from app.services.result_service import pack_overlay
+    m = client.post("/api/matches", json={"title": title}).json()
+    url = f"/api/matches/{m['id']}"
+    client.post(f"{url}/analyze", json={"mode": "sample", "max_seconds": 300})
+    home = [p["track_id"] for p in client.get(f"{url}/result").json()["players"]
+            if p["team"] == "home" and not p["minor"] and not p["label"].endswith("_gk")]
+    ids = dict(zip(tracks, home))
+    db, rows = _rows(m["id"])
+    for key, t in ids.items():
+        rows[t].merged_into, rows[t].auto_merged, rows[t].display_name, rows[t].thumbnail = None, False, None, None
+        st = json.loads(rows[t].stats_json or "{}")
+        st["seconds_tracked"] = sum(b - a for a, b, _x in tracks[key]) * 0.2
+        if pos and key in pos:
+            st["avg_x"], st["avg_y"] = pos[key]
+        rows[t].stats_json = json.dumps(st)
+    ov = {ids[key]: [[k, x, 500, x + 20, 560] for a, b, x in runs for k in range(a, b)] for key, runs in tracks.items()}
+    db.get(Match, m["id"]).overlay_gz = pack_overlay({"v": 1, "w": 1920, "h": 1080, "start_s": 0, "step": 0.2,
+                                                      "n": 400, "tracks": ov, "ball": []})
+    db.commit(); db.close()
+    return m, url, ids
+
+
+def _names(client, url):
+    """조각 → (이름, 확인/추정)"""
+    out = {}
+    for p in client.get(f"{url}/result").json()["players"]:
+        g = set(p["guessed_from"])
+        for t in [p["track_id"], *p["merged_from"]]:
+            out[t] = (p["display_name"], "guess" if t in g else "conf")
+    return out
+
+
+def test_scene_name_changes_only_that_run_and_keeps_confirmed_scenes(client):
+    """경기 화면의 한 장면에서 이름을 고치면 그 장면의 끊기지 않은 구간만 바뀐다. 같은 조각의 다른 구간(먼저 확인한 이름)은 그대로.
+    예전엔 조각 전체의 이름이 바뀌어, 맞게 넣어 둔 장면이 다른 장면을 고칠 때마다 틀어졌다."""
+    from app.models import MatchEvent
+    # x: 0~100 프레임과 150~250 프레임 두 구간(사이 10초 끊김 — 그 사이 상자가 다른 사람에게 옮겨 붙었다), y: 따로
+    m, url, ids = _scene_match(client, "장면 잠금", {"x": [(0, 100, 100), (150, 250, 100)], "y": [(300, 380, 100)]})
+    x, y = ids["x"], ids["y"]
+    db, rows = _rows(m["id"])
+    db.add_all([MatchEvent(match_id=m["id"], seq=9001, kind="pass", t=5.0, team="home", player=x, detail_json="{}"),
+                MatchEvent(match_id=m["id"], seq=9002, kind="pass", t=40.0, team="home", player=x, detail_json="{}")])
+    db.commit(); db.close()
+    r = client.patch(f"{url}/players/{x}", json={"display_name": "에이", "at_s": 4.0}).json()
+    assert r["track_id"] == x and r["overlay_changed"] is False            # 이름 없던 조각은 통째로 이름을 받는다
+    assert client.patch(f"{url}/players/{y}", json={"display_name": "에이", "at_s": 62.0}).status_code == 200
+    # 두 번째 구간의 장면(34초)에서 보니 다른 사람이다 → 비로 고친다
+    r = client.patch(f"{url}/players/{x}", json={"display_name": "비", "at_s": 34.0}).json()
+    new = r["track_id"]
+    assert new != x and r["overlay_changed"] is True and r["cut"] == []
+    names = _names(client, url)
+    assert names[x] == ("에이", "conf") and names[y] == ("에이", "conf") and names[new] == ("비", "conf")
+    ov = client.get(f"{url}/overlay").json()["tracks"]
+    assert [ov[x][0][0], ov[x][-1][0], len(ov[x])] == [0, 99, 100] and [ov[new][0][0], ov[new][-1][0]] == [150, 249]
+    db, rows = _rows(m["id"])
+    ev = {e.seq: e.player for e in db.query(MatchEvent).filter(MatchEvent.match_id == m["id"], MatchEvent.seq.in_([9001, 9002]))}
+    assert ev == {9001: x, 9002: new}                                       # 이벤트도 시간에 맞는 조각으로 간다
+    import json
+    assert abs(json.loads(rows[x].stats_json)["seconds_tracked"] - 20.0) < 0.01
+    assert abs(json.loads(rows[new].stats_json)["seconds_tracked"] - 20.0) < 0.01
+    db.close()
+    # 첫 구간을 다시 고쳐도(확인한 장면 4초와 같은 구간) 두 번째 구간의 '비'는 그대로
+    r = client.patch(f"{url}/players/{x}", json={"display_name": "씨", "at_s": 10.0}).json()
+    names = _names(client, url)
+    assert names[new] == ("비", "conf") and names[y] == ("에이", "conf")
+    # 4초에 '에이'로 확인한 장면이 같은 구간에 있으므로 그 중간(7초)부터만 '씨'가 된다
+    assert names[x] == ("에이", "conf") and names[r["track_id"]] == ("씨", "conf")
+    ov = client.get(f"{url}/overlay").json()["tracks"]
+    assert ov[x][-1][0] < 50 <= ov[r["track_id"]][0][0] + 15
+    # 바뀌지 않은 상자 데이터는 다시 받지 않는다(ETag)
+    first = client.get(f"{url}/overlay")
+    assert client.get(f"{url}/overlay", headers={"If-None-Match": first.headers["etag"]}).status_code == 304
+
+
+def test_scene_name_clash_cuts_only_the_overlap(client):
+    """같은 이름이 한 장면에 겹치면 409. '이 사람이 맞음'(force)이면 다른 쪽 조각은 겹친 구간만 이름이 빠지고 나머지는 그대로 —
+    예전엔 몇 초 겹쳤을 뿐인 몇 분짜리 확인된 조각이 통째로 이름을 잃어, 넣은 이름을 다시 넣어야 했다."""
+    m, url, ids = _scene_match(client, "겹친 구간만", {"y": [(0, 300, 100)], "x": [(250, 350, 400)], "z": [(0, 40, 700)]})
+    x, y, z = ids["x"], ids["y"], ids["z"]
+    assert client.patch(f"{url}/players/{y}", json={"display_name": "에이", "at_s": 10.0}).status_code == 200
+    assert client.patch(f"{url}/players/{z}", json={"display_name": "비", "at_s": 2.0}).status_code == 200
+    r = client.patch(f"{url}/players/{x}", json={"display_name": "에이", "at_s": 55.0})
+    assert r.status_code == 409 and "0:50~0:59" in r.json()["detail"]
+    assert _names(client, url)[y] == ("에이", "conf")                        # 409면 아무것도 바뀌지 않는다
+    r = client.patch(f"{url}/players/{x}", json={"display_name": "에이", "at_s": 55.0, "force": True}).json()
+    assert len(r["cut"]) == 1 and r["overlay_changed"] is True
+    names = _names(client, url)
+    assert names[y] == ("에이", "conf") and names[x] == ("에이", "conf") and names[r["cut"][0]][0] is None
+    ov = client.get(f"{url}/overlay").json()["tracks"]
+    assert [ov[y][0][0], ov[y][-1][0]] == [0, 249] and [ov[r["cut"][0]][0][0], ov[r["cut"][0]][-1][0]] == [250, 299]
+    assert names[z] == ("비", "conf")
+
+
+def test_scene_rename_of_group_head_leaves_the_rest_of_the_group(client):
+    """한 선수 묶음의 대표 조각을 장면에서 다른 이름으로 고쳐도 묶음의 나머지(확인된 조각)는 예전 이름을 지킨다.
+    예전엔 대표의 이름을 바꾸면 묶인 조각 전부의 이름이 함께 바뀌었다."""
+    m, url, ids = _scene_match(client, "대표 고치기", {"a": [(0, 100, 100)], "b": [(120, 180, 100)], "c": [(200, 260, 100)],
+                                                  "d": [(0, 100, 400), (150, 250, 400)]})
+    a, b, c, d = ids["a"], ids["b"], ids["c"], ids["d"]
+    for t, at in ((a, 5.0), (b, 30.0), (c, 45.0)):
+        assert client.patch(f"{url}/players/{t}", json={"display_name": "에이", "at_s": at}).status_code == 200
+    head = next(p for p in client.get(f"{url}/result").json()["players"] if p["display_name"] == "에이")["track_id"]
+    assert head == a
+    r = client.patch(f"{url}/players/{a}", json={"display_name": "비", "at_s": 5.0}).json()      # 넣었던 그 장면에서 고친다
+    names = _names(client, url)
+    assert r["track_id"] == a and names[a] == ("비", "conf") and names[b] == ("에이", "conf") and names[c] == ("에이", "conf")
+    # 이름 맞바꾸기도 그 장면의 구간끼리만: d(씨, 두 구간 모두 확인) ↔ a(비)를 5초 장면에서 바꾸면 d의 두 번째 구간은 씨 그대로
+    assert client.patch(f"{url}/players/{d}", json={"display_name": "씨", "at_s": 5.0}).status_code == 200
+    assert client.patch(f"{url}/players/{d}", json={"display_name": "씨", "at_s": 40.0}).json()["track_id"] == d
+    r = client.post(f"{url}/players/swap", json={"a": a, "b": d, "at_s": 5.0}).json()
+    names = _names(client, url)
+    assert r["a"] == a and r["b"] != d and r["overlay_changed"] is True
+    assert names[a] == ("씨", "conf") and names[r["b"]] == ("비", "conf") and names[d] == ("씨", "conf")
+    assert names[b] == ("에이", "conf") and names[c] == ("에이", "conf")
+    ov = client.get(f"{url}/overlay").json()["tracks"]
+    assert [ov[d][0][0], ov[d][-1][0]] == [150, 249] and [ov[r["b"]][0][0], ov[r["b"]][-1][0]] == [0, 99]
+
+
+def test_formation_ranks_names_before_any_name_is_entered(client):
+    """포지션 배치를 정해 두면 이름을 하나도 넣기 전에도 조각마다 그 자리에 서는 선수 이름이 앞에 온다.
+    교체로 들어온 선수는 나간 선수의 자리를 이어받는다. 배치만 아는 이름은 추정(물음표)으로 붙이지는 않는다(붙일 대표가 없다)."""
+    import json
+    from app.models import Match
+    # 오른쪽(x 커지는 쪽)으로 공격: 수비 왼쪽 자리는 화면 먼 쪽(y 작은 쪽)
+    m, url, ids = _scene_match(client, "배치", {"lb": [(0, 100, 100)], "rb": [(0, 100, 300)], "fw": [(0, 100, 500)]},
+                               pos={"lb": (0.36, 0.3), "rb": (0.36, 0.7), "fw": (0.64, 0.5)})
+    db, _ = _rows(m["id"])
+    mm = db.get(Match, m["id"])
+    meta = json.loads(mm.result_meta_json or "{}")
+    meta["attack"] = {"first": {"home": 1, "away": -1}, "second": {"home": 1, "away": -1}}
+    mm.result_meta_json = json.dumps(meta)
+    db.commit(); db.close()
+    r = client.patch(url, json={"subs": {"home": [["오른수비", "교체수비"]]},
+                                "formation": {"home": {"shape": "2-1", "gk": "키퍼", "lines": [["왼수비", "오른수비"], ["공격수"]]}}})
+    assert r.status_code == 200 and r.json()["formation"]["home"]["lines"] == [["왼수비", "오른수비"], ["공격수"]]
+    ranks = client.get(f"{url}/players/name-ranks?team=home").json()["ranks"]
+    assert ranks[ids["lb"]][0] == "왼수비" and ranks[ids["fw"]][0] == "공격수"
+    assert set(ranks[ids["rb"]][:2]) == {"오른수비", "교체수비"}
+    # 골키퍼 조각에는 배치의 골키퍼 이름만 나온다
+    gk = next(p["track_id"] for p in client.get(f"{url}/result").json()["players"] if p["label"] == "home_gk")
+    assert ranks.get(gk, ["키퍼"]) == ["키퍼"]
+    assert client.post(f"{url}/players/learn-names?team=home&apply=true").json()["suggested"] == 0
+    # 배치 지우기
+    assert client.patch(url, json={"formation": {"home": None}}).json()["formation"] == {}
+    assert client.get(f"{url}/players/name-ranks?team=home").json()["ranks"] == {}
 
 
 def test_team_color_suspects(client):

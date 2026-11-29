@@ -132,8 +132,10 @@ export const api = {
 
   // ── 트랙 편집 ──────────────────────────────────────────────────
   updatePlayer: (id: number, trackId: string,
-                 body: { display_name?: string | null; jersey_number?: number | null; team?: Team; excluded?: boolean; role?: 'player' | 'gk' | 'referee'; force?: boolean }) =>
-    req<{ ok: boolean; merged_into?: string | null }>(`/api/matches/${id}/players/${encodeURIComponent(trackId)}`, json('PATCH', body)),
+                 body: { display_name?: string | null; jersey_number?: number | null; team?: Team; excluded?: boolean; role?: 'player' | 'gk' | 'referee'; force?: boolean
+                         /** 경기 화면의 이 장면(영상 시각)에서 넣은 이름 — 그 장면의 구간에만 붙고, 확인된 다른 장면의 이름은 바뀌지 않는다 */
+                         at_s?: number }) =>
+    req<{ ok: boolean; merged_into?: string | null; track_id?: string; cut?: string[]; overlay_changed?: boolean }>(`/api/matches/${id}/players/${encodeURIComponent(trackId)}`, json('PATCH', body)),
   autoRoster: (id: number) =>
     req<{ merged: number; players: Partial<Record<Team, number>>; over_capacity: number }>(`/api/matches/${id}/players/auto-roster`, json('POST')),
   undoAutoRoster: (id: number) => req<{ ok: boolean; unmerged: number }>(`/api/matches/${id}/players/auto-roster/undo`, json('POST')),
@@ -152,15 +154,16 @@ export const api = {
   teamSuspects: (id: number) =>
     req<{ items: { track_id: string; team: Team; looks_like: Team; secs: number }[] }>(`/api/matches/${id}/players/team-suspects`),
   /** 같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (같은 두 조각으로 다시 부르면 되돌아간다) */
-  swapPlayers: (id: number, a: string, b: string) =>
-    req<{ ok: boolean }>(`/api/matches/${id}/players/swap`, json('POST', { a, b })),
+  swapPlayers: (id: number, a: string, b: string, atS?: number) =>
+    req<{ ok: boolean; a?: string; b?: string; overlay_changed?: boolean }>(`/api/matches/${id}/players/swap`,
+      json('POST', { a, b, ...(atS != null ? { at_s: atS } : {}) })),
   /** 확인 안 된 조각마다 유력한 이름 순서(이름 단추 순서)와, 확인된 이름과 어긋나 쓰지 않은 교체 기록 */
   nameRanks: (id: number, team: Team) =>
-    req<{ ranks: Record<string, string[]>; sub_conflicts: [string, string][] }>(`/api/matches/${id}/players/name-ranks?team=${team}`),
+    req<{ ranks: Record<string, string[]>; sub_conflicts: SubConflict[] }>(`/api/matches/${id}/players/name-ranks?team=${team}`),
   /** 한 장면의 추정(물음표) 조각을 한 번에 확정한다. 같은 이름의 확인된 조각과 한 장면에 겹치는 것은 건너뛴다 */
-  confirmPlayers: (id: number, trackIds: string[]) =>
+  confirmPlayers: (id: number, trackIds: string[], atS?: number) =>
     req<{ ok: boolean; confirmed: string[]; skipped: string[]; dropped: number }>(
-      `/api/matches/${id}/players/confirm`, json('POST', { track_ids: trackIds })),
+      `/api/matches/${id}/players/confirm`, json('POST', { track_ids: trackIds, ...(atS != null ? { at_s: atS } : {}) })),
   unmergePlayer: (id: number, trackId: string) =>
     req<{ ok: boolean }>(`/api/matches/${id}/players/${encodeURIComponent(trackId)}/unmerge`, json('POST')),
 
@@ -222,4 +225,12 @@ export const api = {
       '/api/billing/orders', json('POST', body)),
   getPlayerProfiles: () => req<PlayerProfile[]>('/api/players'),
   getPlayerProfile: (name: string) => req<PlayerProfileDetail>(`/api/players/${encodeURIComponent(name)}`),
+}
+
+/** 교체 기록과 어긋나는 확인된 이름: at_s 무렵 out이 나가고 in이 들어왔는데, 그 뒤의 out 조각·그 전의 in 조각이 확인돼 있다 */
+export interface SubConflict {
+  out: string
+  in: string
+  at_s: number
+  pieces: { track_id: string; name: string; from_s: number; to_s: number }[]
 }

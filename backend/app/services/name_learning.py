@@ -7,6 +7,8 @@
 - 자리: 조각의 경기장 평균 위치가 그 선수가 그 무렵(앞뒤로 확인된 조각) 있던 자리와 가까울수록 유력하다.
   교체(예: 성현 → 진원랑)로 들어온 선수도 그 자리를 이어받으므로 자리와 시간으로 함께 잡힌다.
 - 외형: 썸네일의 머리·반바지·양말 색이 그 선수의 확인된 조각과 비슷할수록 유력하다(같은 유니폼이라 약한 단서).
+- 배치: 경기 설정에 포지션 배치(예: 4-1-3-2, 줄마다 왼쪽→오른쪽 이름)가 있으면, 조각의 경기장 평균 위치가 그 선수의
+  배치 자리와 가까울수록 유력하다. 확인된 조각이 하나도 없는 이름도 배치만으로 후보가 된다(이름을 넣기 전 첫 장면부터).
 점수가 가장 좋은 이름과 두 번째 이름의 차이(여유)가 충분할 때만 추정(물음표)으로 붙인다. 사람이 '맞음'을 눌러 확인한다.
 확인된 조각을 하나씩 가리고 맞혀 보는 방식(leave-one-out)으로 정확도를 함께 잰다.
 """
@@ -29,6 +31,11 @@ MIN_PIECE_S = 3.0          # 이보다 짧게 보인 조각은 추정하지 않�
 CO_VISIBLE_TOL_S = 3.0     # 이만큼 넘게 같은 장면에 함께 보이면 다른 사람 (추적 끝의 짧은 옮겨 붙음은 봐준다)
 NEAR_S = 90.0              # 자리 비교에 쓰는 '그 무렵' 범위
 W_GAP, W_POS, W_APP, W_EDGE = 0.005, 5.0, 0.15, 1.0
+# 포지션 배치 자리와의 거리(경기장 길이 기준 비율). 3경기 2쿼터(4-1-3-2)에서 배치만으로 1순위 67%·3순위 안 95%였다
+W_FORM = 6.0
+# 팀은 경기장 전체가 아니라 좁게 뭉쳐 움직인다: 수비 줄 ~ 공격 줄의 길이 방향 범위, 좌우 폭(경기장 폭 대비)
+FORM_X, FORM_Y_SCALE = (0.36, 0.64), 0.5
+FORM_MIN_FIT = 6           # 확인된 선수가 이만큼 넘으면 이 팀의 실제 간격에 맞춰 틀을 다시 맞춘다
 # 1등과 2등 점수 차이가 이만큼 넘을 때만 추정으로 붙인다: 3경기 2쿼터 가리고 맞히기에서 절반을 92%로 맞혔다
 DEFAULT_MARGIN = 0.8
 
@@ -54,6 +61,10 @@ class Player:
     # 교체: 들어온 선수는 나간 선수가 마지막으로 보인 뒤에만, 나간 선수는 들어온 선수가 처음 보이기 전에만 뛰었다
     not_before: Optional[float] = None
     not_after: Optional[float] = None
+    # 포지션 배치의 자리(경기장 좌표 0~1, 전반 기준). 후반(flip_after 뒤)에는 좌우·앞뒤가 뒤집힌다
+    slot: Optional[Tuple[float, float]] = None
+    flip_after: Optional[float] = None
+    gk_slot: bool = False
 
 
 def _piece(r: MatchPlayer, tracks: Dict, step: float, start: float, app_cache: Dict) -> Optional[Piece]:
@@ -99,40 +110,124 @@ def _model(db: Session, match: Match, team: str):
         elif pc.secs >= MIN_PIECE_S:
             unknown.append((r, pc))
     try:
-        subs = (json.loads(match.lineup_json or "{}").get("subs") or {}).get(team) or []
+        lj = json.loads(match.lineup_json or "{}")
     except ValueError:
-        subs = []
-    subs, conflicts = _usable_subs(players, subs)
-    _apply_subs(players, subs)
+        lj = {}
+    subs = [p for p in ((lj.get("subs") or {}).get(team) or []) if isinstance(p, list) and len(p) >= 2]
+    _apply_formation(players, (lj.get("formation") or {}).get(team), subs, match, team, start)
+    conflicts = _apply_subs(players, subs)
     return players, unknown, step, subs, conflicts
 
 
-SUB_CONFLICT_S = 10.0      # 나간 선수가 들어온 선수의 첫 장면보다 이만큼 넘게 뒤에도 확인돼 있으면 교체 기록과 이름이 어긋난 것
+def _attack_dirs(match: Match, team: str) -> Tuple[Optional[int], Optional[int]]:
+    """(전반, 후반) 공격 방향: +1이면 경기장 좌표 x가 커지는 쪽으로 공격."""
+    meta = _loads(match.result_meta_json, {}) or {}
+    att = meta.get("attack") or {}
+    d1 = (att.get("first") or {}).get(team)
+    d2 = (att.get("second") or {}).get(team)
+    if d1 not in (1, -1) and match.home_attacks in ("right", "left"):
+        d1 = (1 if match.home_attacks == "right" else -1) * (1 if team == "home" else -1)
+    return (d1 if d1 in (1, -1) else None), (d2 if d2 in (1, -1) else d1 if d1 in (1, -1) else None)
 
 
-def _usable_subs(players: Dict[str, Player], subs: List) -> Tuple[List, List]:
-    """교체 기록 중 사람이 확인한 이름과 어긋나지 않는 것만 쓴다. 어긋난 것(나간 선수가 들어온 선수의 첫 장면 뒤에도
-    확인돼 있음)은 그대로 쓰면 두 선수 모두 그 시간대의 어떤 조각에도 붙을 수 없게 되어 추정이 막힌다 → 빼고 알려 준다.
-    (3경기 2쿼터: 성현 → 진원랑 교체인데 성현이 18분까지, 진원랑이 10분부터 확인돼 두 이름이 추정에서 통째로 빠졌다)"""
-    ok, bad = [], []
-    for pair in subs:
-        out, inn = players.get(pair[0]), players.get(pair[1])
-        if out and inn and out.pieces and inn.pieces \
-                and max(q.t1 for q in out.pieces) > min(q.t0 for q in inn.pieces) + SUB_CONFLICT_S:
-            bad.append([pair[0], pair[1]])
-        else:
-            ok.append(pair)
-    return ok, bad
+def _apply_formation(players: Dict[str, Player], form: Optional[Dict], subs: List, match: Match, team: str,
+                     start: float) -> None:
+    """포지션 배치를 선수마다의 경기장 자리로 바꿔 붙인다(Player.slot). 배치에 있지만 아직 확인된 조각이 없는 이름도 후보로 넣는다.
+    배치: lines = 수비 줄부터 공격 줄까지, 줄마다 왼쪽 → 오른쪽 이름(왼쪽 = 공격 방향을 보고 선 선수의 왼쪽).
+    경기장 좌표는 화면 먼 쪽이 y 작은 쪽이라, 오른쪽(x 커지는 쪽)으로 공격할 때 왼쪽 자리가 y 작은 쪽이다."""
+    lines = [[n for n in ln] for ln in ((form or {}).get("lines") or []) if isinstance(ln, list) and ln]
+    d1, d2 = _attack_dirs(match, team)
+    if not lines or d1 is None:
+        return
+    raw: Dict[str, Tuple[float, float]] = {}
+    for li, ln in enumerate(lines):
+        for j, n in enumerate(ln):
+            if n:
+                raw[n] = (li / max(len(lines) - 1, 1), (j + 0.5) / len(ln))
+    for _ in range(3):                      # 교체로 들어온 선수는 나간 선수의 자리를 이어받는다
+        for pair in subs:
+            if pair[0] in raw and pair[1] not in raw:
+                raw[pair[1]] = raw[pair[0]]
+    ht = None
+    if match.halftime_s is not None:
+        meta = _loads(match.result_meta_json, {}) or {}
+        ht = float(match.halftime_s) - float(meta.get("start_s") or 0.0) + start
+    # 공격 방향 기준 좌표(앞 0→1, 왼쪽 0→오른쪽 1)로 틀을 맞춘다: 기본 틀, 확인된 선수가 충분하면 이 팀의 실제 간격
+    ax, bx = FORM_X[1] - FORM_X[0], FORM_X[0]
+    ay, by = FORM_Y_SCALE, 0.5 - FORM_Y_SCALE / 2
+    obs = []
+    for n, pl in players.items():
+        if n not in raw:
+            continue
+        for q in pl.pieces:
+            if q.pos and not q.gk:
+                d = d1 if ht is None or q.t0 < ht else d2
+                obs.append((raw[n], (q.pos[0] if d == 1 else 1 - q.pos[0], q.pos[1] if d == 1 else 1 - q.pos[1]), q.secs))
+    if len({o[0] for o in obs}) >= FORM_MIN_FIT:
+        w = np.sqrt(np.array([o[2] for o in obs]))
+        fit = []
+        for axis in (0, 1):
+            t = np.array([o[0][axis] for o in obs])
+            y = np.array([o[1][axis] for o in obs])
+            if np.ptp(t) < 0.3:
+                fit.append(None)
+                continue
+            a, b = np.linalg.lstsq(np.stack([t, np.ones_like(t)], 1) * w[:, None], y * w, rcond=None)[0]
+            fit.append((float(a), float(b)))
+        if fit[0] and 0.1 <= fit[0][0] <= 0.6:
+            ax, bx = fit[0]
+        if fit[1] and 0.15 <= fit[1][0] <= 1.0:
+            ay, by = fit[1]
+    gk = (form or {}).get("gk")
+    for n, (fx, fy) in raw.items():
+        pl = players.setdefault(n, Player(n, ""))
+        x, y = ax * fx + bx, ay * fy + by
+        pl.slot = (x, y) if d1 == 1 else (1 - x, 1 - y)
+        pl.flip_after = ht if (d2 is not None and d2 != d1) else None
+    if gk:
+        players.setdefault(gk, Player(gk, "")).gk_slot = True
 
 
-def _apply_subs(players: Dict[str, Player], subs: List) -> None:
+SUB_CONFLICT_S = 10.0      # 교체 시각을 이만큼 넘겨 확인돼 있는 조각은 교체 기록과 이름이 어긋난 것
+
+
+def _apply_subs(players: Dict[str, Player], subs: List) -> List[Dict]:
     """교체 [나간, 들어온]: 들어온 선수는 나간 선수가 마지막으로 보인 뒤에만, 나간 선수는 들어온 선수가 처음 보이기 전에만.
-    추정으로 조각을 붙일 때마다 다시 계산한다(나간 선수 조각이 늘면 들어온 선수의 시작도 늦춰진다)."""
+    추정으로 조각을 붙일 때마다 다시 계산한다(나간 선수 조각이 늘면 들어온 선수의 시작도 늦춰진다).
+    확인된 이름이 교체 기록과 어긋나면(나간 선수가 들어온 선수의 첫 장면 뒤에도 확인돼 있음) 교체 기록은 그대로 믿고,
+    어긋나는 시간이 가장 적은 시각을 교체 시각으로 본다. 어긋난 조각은 바꾸지 않고 목록으로 돌려준다(사람이 보고 고친다).
+    (3경기 2쿼터: 성현 → 진원랑인데 성현이 18분까지, 진원랑이 10분부터 확인돼 있었다)"""
+    conflicts: List[Dict] = []
     for pair in subs:
         out, inn = players.get(pair[0]), players.get(pair[1])
-        if out and inn and out.pieces and inn.pieces:
+        if out is not None:
+            out.not_after = None
+        if inn is not None:
+            inn.not_before = None
+        if not out or not inn or not (out.pieces or inn.pieces):
+            continue
+        if not inn.pieces:
             inn.not_before = max(q.t1 for q in out.pieces) - CO_VISIBLE_TOL_S
+            continue
+        if not out.pieces:
             out.not_after = min(q.t0 for q in inn.pieces) + CO_VISIBLE_TOL_S
+            continue
+        last_out, first_in = max(q.t1 for q in out.pieces), min(q.t0 for q in inn.pieces)
+        if last_out <= first_in + SUB_CONFLICT_S:
+            inn.not_before, out.not_after = last_out - CO_VISIBLE_TOL_S, first_in + CO_VISIBLE_TOL_S
+            continue
+
+        def cost(t: float) -> float:
+            return sum(max(0.0, q.t1 - max(q.t0, t)) for q in out.pieces) + sum(max(0.0, min(q.t1, t) - q.t0) for q in inn.pieces)
+
+        at = min(sorted({v for q in out.pieces + inn.pieces for v in (q.t0, q.t1)}), key=cost)
+        inn.not_before, out.not_after = at - CO_VISIBLE_TOL_S, at + CO_VISIBLE_TOL_S
+        bad = [(pair[0], q) for q in out.pieces if q.t1 - max(q.t0, at) > SUB_CONFLICT_S] \
+            + [(pair[1], q) for q in inn.pieces if min(q.t1, at) - q.t0 > SUB_CONFLICT_S]
+        conflicts.append({"out": pair[0], "in": pair[1], "at_s": round(at, 1),
+                          "pieces": [{"track_id": q.tid, "name": n, "from_s": round(q.t0, 1), "to_s": round(q.t1, 1)}
+                                     for n, q in sorted(bad, key=lambda x: x[1].t0)]})
+    return conflicts
 
 
 def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[Piece] = None
@@ -141,15 +236,15 @@ def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[P
     out = []
     for name, pl in players.items():
         own = [q for q in pl.pieces if q is not skip]
-        if not own:
-            continue
+        if not own and pl.slot is None and not pl.gk_slot:
+            continue          # 확인된 조각도 배치 자리도 없는 이름은 가릴 단서가 없다
         frames = pl.frames if skip is None or skip not in pl.pieces else set().union(*(q.frames for q in own))
         if len(pc.frames & frames) * step > CO_VISIBLE_TOL_S:
             continue
         if (pl.not_before is not None and pc.t0 < pl.not_before) or (pl.not_after is not None and pc.t1 > pl.not_after):
             continue          # 교체로 그때는 경기장에 없었다
         # 골키퍼(다른 색 옷)와 필드 선수는 섞지 않는다: 확인된 조각 대부분이 골키퍼면 골키퍼 조각만 받는다
-        if pc.gk != (sum(q.gk for q in own) * 2 > len(own)):
+        if pc.gk != ((sum(q.gk for q in own) * 2 > len(own)) if own else pl.gk_slot):
             continue
         before = [q for q in own if q.t1 <= pc.t0 + CO_VISIBLE_TOL_S]
         after = [q for q in own if q.t0 >= pc.t1 - CO_VISIBLE_TOL_S]
@@ -175,9 +270,15 @@ def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[P
         app_d = float(np.median(apps)) if apps else None
         # 무게는 3경기 2쿼터에서 사람이 넣은 70조각을 하나씩 가리고 맞혀 본 결과로 정했다(2026-11-27):
         # 자리만 59%, 옷 색만 57%, 함께 쓰면 79%. 사라져 있던 틈은 약한 단서라 작게 둔다.
+        # 배치 자리와의 거리(폭 방향은 경기장 비율로 줄여 길이 기준으로 맞춘다)
+        form_d = None
+        if pc.pos and pl.slot:
+            sx, sy = pl.slot if pl.flip_after is None or pc.t0 < pl.flip_after else (1 - pl.slot[0], 1 - pl.slot[1])
+            form_d = float(np.hypot(pc.pos[0] - sx, (pc.pos[1] - sy) * 0.65))
         score = W_GAP * min(gap, 120.0) + W_POS * (pos_d if pos_d is not None else 0.15) \
-            + W_APP * (app_d if app_d is not None else 15.0) + W_EDGE * edge
-        out.append((score, name, {"gap": gap, "pos": pos_d, "app": app_d, "edge": edge}))
+            + W_APP * (app_d if app_d is not None else 15.0) + W_EDGE * edge \
+            + W_FORM * (form_d if form_d is not None else 0.15)
+        out.append((score, name, {"gap": gap, "pos": pos_d, "app": app_d, "edge": edge, "form": form_d}))
     return sorted(out)
 
 
@@ -223,6 +324,8 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
         best = None
         for r, pc, sc in scored:
             s0, name = sc[0][0], sc[0][1]
+            if not players[name].head:
+                continue      # 확인된 조각이 아직 없는 이름(배치만 아는 이름)은 붙일 대표가 없다 — 이름 단추 순서에만 쓴다
             margin = sc[1][0] - s0 if len(sc) > 1 else 99.0
             # 같은 시간대에 함께 보인 다른 이름 없는 조각도 이 이름이 1순위면, 그 조각보다 확실히 나을 때만 붙인다.
             # (예: 0~5분에 큰 조각 둘이 남은 이름 '성현' 하나를 두고 다툼 → 예전엔 아무 쪽에나 붙여, 사람이 다른 쪽을
@@ -240,7 +343,7 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
         pl = players[name]
         pl.frames |= pc.frames
         pl.pieces.append(pc)          # 다음 조각의 시간·자리 판단에 쓴다
-        _apply_subs(players, subs)
+        _apply_subs(players, subs)      # 붙인 조각으로 교체 시각을 다시 잡는다
         done.append({"track_id": r.track_id, "name": name, "margin": round(margin, 2),
                      "from_s": round(pc.t0, 1), "to_s": round(pc.t1, 1)})
         if apply:

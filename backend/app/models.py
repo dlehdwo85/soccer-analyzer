@@ -108,6 +108,8 @@ class MatchPlayer(Base):
     display_name  = Column(String(100), nullable=True)
     jersey_number = Column(Integer, nullable=True)
     stats_json    = Column(Text, nullable=False, default="{}")
+    # 사람이 경기 화면에서 이 조각에 이름을 넣거나 확인한 장면 [[프레임, 이름], ...] — 그 장면의 이름은 잠근다(piece_service)
+    anchors_json  = Column(Text, nullable=True)
 
     # AI 선수 분석 (병합 대표 트랙에 저장). basis = 분석에 쓴 기록의 해시 — 기록이 바뀌면 달라진다
     ai_report_json  = Column(Text, nullable=True)

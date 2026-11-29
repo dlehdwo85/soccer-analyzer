@@ -42,6 +42,7 @@ def _out(m: Match) -> MatchOut:
         lj = json.loads(m.lineup_json) if m.lineup_json else {}
         o.lineup = {k: v for k, v in lj.items() if k in ("home", "away")}
         o.subs = lj.get("subs") or {}
+        o.formation = {k: v for k, v in (lj.get("formation") or {}).items() if v}
     except ValueError:
         o.lineup = {}
     return o
@@ -93,6 +94,11 @@ def update_match(match_id: int, body: MatchUpdate, db: Session = Depends(get_db)
                 subs[side] = [[a.strip(), b.strip()] for a, b in (p[:2] for p in pairs if len(p) >= 2)
                               if a.strip() and b.strip() and a.strip() != b.strip()]
             cur["subs"] = subs
+            m.lineup_json = json.dumps(cur, ensure_ascii=False)
+            continue
+        if k == "formation":
+            cur = json.loads(m.lineup_json) if m.lineup_json else {}
+            cur["formation"] = {s: f for s, f in {**(cur.get("formation") or {}), **(v or {})}.items() if f}
             m.lineup_json = json.dumps(cur, ensure_ascii=False)
             continue
         if k == "lineup":
@@ -361,7 +367,7 @@ def get_result(match_id: int, period: Optional[int] = Query(default=None, ge=1, 
 
 
 @router.get("/{match_id}/overlay")
-def get_overlay(match_id: int, db: Session = Depends(get_db)):
+def get_overlay(match_id: int, request: Request, db: Session = Depends(get_db)):
     """영상 검수용 프레임별 선수 박스·공 위치. 저장된 gzip을 그대로 보낸다(브라우저가 풀어 읽는다).
 
     형식: {v, w, h, start_s, step, n, tracks: {track_id: [[k, x1, y1, x2, y2], ...]}, ball: [[k, x, y, detected], ...]}
@@ -372,8 +378,13 @@ def get_overlay(match_id: int, db: Session = Depends(get_db)):
     gz = overlay_gzip_bytes(m)
     if gz is None:
         raise HTTPException(404, "이 분석에는 영상 검수 데이터가 없습니다. 최신 엔진으로 다시 분석하세요.")
-    return Response(content=gz, media_type="application/json",
-                    headers={"Content-Encoding": "gzip", "Cache-Control": "private, max-age=60"})
+    # 경기 화면에서 조각을 자르면 상자 데이터가 바뀐다 → 브라우저가 매번 바뀌었는지 묻고(ETag), 그대로면 다시 받지 않는다
+    import hashlib
+    etag = '"' + hashlib.md5(gz).hexdigest() + '"'
+    cache = {"Cache-Control": "private, no-cache", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache)
+    return Response(content=gz, media_type="application/json", headers={"Content-Encoding": "gzip", **cache})
 
 
 @router.get("/{match_id}/export.csv")
@@ -409,6 +420,30 @@ def player_thumbnail(match_id: int, track_id: str, db: Session = Depends(get_db)
 def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session = Depends(get_db)):
     p = _player(db, match_id, track_id)
     data = body.model_dump(exclude_unset=True)
+    scene, cut = None, []
+    new_name = (data.get("display_name") or "").strip()
+    if data.get("at_s") is not None and new_name and not p.excluded and not data.get("excluded") and not data.get("team"):
+        # 경기 화면의 한 장면에서 넣은 이름: 그 장면의 구간에만 붙인다. 사람이 확인한 다른 장면의 이름은 바뀌지 않는다
+        from app.services.piece_service import NameClash, Scene
+        from app.services.roster_service import _clock
+        try:
+            scene = Scene(db, _get(db, match_id))
+        except ValueError:
+            scene = None          # 위치 데이터가 없는 경기는 예전처럼 조각 전체에 넣는다
+        if scene is not None:
+            try:
+                p, info = scene.prepare_name(p, data["at_s"], new_name, bool(data.get("force")))
+            except NameClash as e:
+                db.rollback()
+                raise HTTPException(409, f"'{e.name}'(으)로 확인된 다른 상자가 {_clock(e.t0)}~{_clock(e.t1)}에 같은 화면 다른 자리에 함께 보입니다. "
+                                         f"한 사람이 두 곳에 있을 수 없으니, 그 장면에서 누가 '{e.name}'인지 확인하세요.")
+            except ValueError as e:
+                db.rollback()
+                raise HTTPException(400, str(e))
+            cut = info["cut"]
+            if info["same"]:
+                db.commit()
+                return {"ok": True, "merged_into": None, "track_id": p.track_id, "cut": [], "overlay_changed": False}
     if p.merged_into:
         # 경기 화면에서 '이 장면의 이 사람'(합쳐진 조각)에 이름을 넣었다 → 그 조각을 떼어 따로 이름을 붙인다.
         # 같은 이름이면 아래에서 다시 합쳐지고, 이제는 사람이 확인한 연결이 된다.
@@ -455,7 +490,7 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
     merged_into = None
     if p.display_name and not p.excluded:
         # 같은 경기·같은 팀에 같은 이름의 선수가 이미 있으면 같은 사람이다 → 출전 시간이 긴 쪽으로 합친다
-        from app.services.roster_service import (_overlay, drop_conflicting_guesses, name_conflict,
+        from app.services.roster_service import (_confirmed, _overlay, drop_conflicting_guesses, name_conflict,
                                                  release_conflicting_pieces)
         overlay = None
         for _ in range(6):
@@ -473,7 +508,8 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
                                                   MatchPlayer.merged_into.in_(list(members))).all():
                 if c.merged_into in members:
                     members[c.merged_into].append(c)
-            overlay = overlay if overlay is not None else (_overlay(_get(db, match_id)) or {})
+            # 장면 단위로 조각을 잘랐으면 저장 전의 (자른) 상자 데이터를 본다
+            overlay = scene.overlay if scene is not None else overlay if overlay is not None else (_overlay(_get(db, match_id)) or {})
             conflict = name_conflict(members, overlay=overlay)
             if not conflict:
                 break
@@ -481,7 +517,17 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
                 raise HTTPException(409, f"'{p.display_name}'(으)로 이름 붙은 다른 선수가 {conflict}에 같은 화면 다른 자리에 함께 보입니다. "
                                          f"한 사람이 두 곳에 있을 수 없으니, 그 장면에서 누가 '{p.display_name}'인지 확인하세요.")
             # 사용자가 이 사람이 맞다고 정했다 → 이 사람과 같은 장면에 함께 보인, 같은 이름의 다른 조각은 이름을 뺀다
-            release_conflicting_pieces(db, match_id, p, members, overlay)
+            if scene is not None:
+                # 장면 단위: 겹친 구간만 잘라 이름을 뺀다(그 조각의 다른 장면 이름은 그대로)
+                mine = [r for r in _confirmed(members[p.track_id])]
+                fr = set().union(*(set(scene.ks(r.track_id)) for r in mine))
+                hits = [h for h in scene.clashes(fr, p.display_name, p.team, p) if h[0] not in mine]
+                if not hits:
+                    break
+                cut += scene.cut(hits)
+                overlay = scene.overlay
+            else:
+                release_conflicting_pieces(db, match_id, p, members, overlay)
             db.flush()
         if same:
             def secs(r: MatchPlayer) -> float:
@@ -506,12 +552,17 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
         # 마지막 점검: 합친 뒤 이 조각과 같은 선수로 묶인 확인된 조각이 같은 장면에 함께 보이면 안 된다
         # (위 검사는 대표끼리만 본다 — 묶음 안쪽 조각과 겹쳐 같은 이름이 한 장면에 둘 생기던 문제)
         from app.services.roster_service import _detach_piece, same_person_clash
-        clash = same_person_clash(db, _get(db, match_id), p) if "display_name" in data else []
+        clash = same_person_clash(db, _get(db, match_id), p, overlay=scene.overlay if scene is not None else None) \
+            if "display_name" in data else []
         if clash and not data.get("force"):
             db.rollback()
             raise HTTPException(409, f"'{p.display_name}'(으)로 확인된 다른 조각이 같은 화면 다른 자리에 함께 보입니다. "
                                      f"한 사람이 두 곳에 있을 수 없으니, 그 장면에서 누가 '{p.display_name}'인지 확인하세요.")
-        if clash:
+        if clash and scene is not None:
+            fr = set(scene.ks(p.track_id))
+            cut += scene.cut([(r, min(co), max(co)) for r in clash for co in [fr & set(scene.ks(r.track_id))] if co])
+            db.flush()
+        elif clash:
             all_rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match_id).all()
             for r in clash:
                 was_head = not r.merged_into
@@ -521,9 +572,11 @@ def update_player(match_id: int, track_id: str, body: PlayerUpdate, db: Session 
                     merged_into = lead.track_id
             db.flush()
         from app.services.roster_service import attach_gk_guesses
-        attach_gk_guesses(db, _get(db, match_id), _player(db, match_id, merged_into or p.track_id))
+        attach_gk_guesses(db, _get(db, match_id), _player(db, match_id, merged_into or p.track_id),
+                          scene.overlay if scene is not None else None)
+    changed = scene.save() if scene is not None else False
     db.commit()
-    return {"ok": True, "merged_into": merged_into}
+    return {"ok": True, "merged_into": merged_into, "track_id": p.track_id, "cut": cut, "overlay_changed": changed}
 
 
 @router.post("/{match_id}/players/learn-names")
@@ -567,19 +620,53 @@ def team_suspects(match_id: int, db: Session = Depends(get_db)):
 def swap_players(match_id: int, body: SwapRequest, db: Session = Depends(get_db)):
     """같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (다시 부르면 되돌아간다)."""
     from app.services.roster_service import swap_pieces
+    m = _get(db, match_id)
+    a_id, b_id, scene, names = body.a, body.b, None, {}
     try:
-        swap_pieces(db, _get(db, match_id), body.a, body.b)
+        if body.at_s is not None:
+            # 이 장면의 구간끼리만 맞바꾼다 — 두 조각의 다른 장면(사람이 확인한 이름)은 그대로
+            from app.services.piece_service import Scene
+            try:
+                scene = Scene(db, m)
+            except ValueError:
+                scene = None
+            if scene is not None:
+                k = scene.frame(body.at_s)
+                a, b = _player(db, match_id, a_id), _player(db, match_id, b_id)
+                names = {"a": scene._state(a)[0], "b": scene._state(b)[0]}
+                a_id, b_id = scene.isolate(a, k).track_id, scene.isolate(b, k).track_id
+        swap_pieces(db, m, a_id, b_id)
+        if scene is not None:
+            k = scene.frame(body.at_s)
+            for tid, name in ((a_id, names["b"]), (b_id, names["a"])):
+                if name:
+                    scene.set_anchor(_player(db, match_id, tid), k, name)
     except ValueError as e:
+        db.rollback()
         raise HTTPException(400, str(e))
+    changed = scene.save() if scene is not None else False
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "a": a_id, "b": b_id, "overlay_changed": changed}
 
 
 @router.post("/{match_id}/players/confirm")
 def confirm_players(match_id: int, body: ConfirmRequest, db: Session = Depends(get_db)):
     """한 장면의 추정(물음표) 조각을 한 번에 확정한다. 이미 확인된 같은 선수와 한 장면에 겹치는 조각은 건너뛴다."""
     from app.services.roster_service import confirm_guesses
-    res = confirm_guesses(db, _get(db, match_id), body.track_ids)
+    m = _get(db, match_id)
+    res = confirm_guesses(db, m, body.track_ids)
+    if body.at_s is not None and res["confirmed"]:
+        # 사람이 이 장면에서 보고 확정했다 → 그 장면을 적어 둔다(나중에 이 조각의 다른 장면을 고쳐도 여기 이름은 남는다)
+        from app.services.piece_service import Scene
+        try:
+            scene = Scene(db, m)
+            db.flush()
+            for tid in res["confirmed"]:
+                h = head_player(db, match_id, tid)
+                if h is not None and h.display_name:
+                    scene.set_anchor(_player(db, match_id, tid), scene.frame(body.at_s), h.display_name)
+        except ValueError:
+            pass
     db.commit()
     return {"ok": True, **res}
 

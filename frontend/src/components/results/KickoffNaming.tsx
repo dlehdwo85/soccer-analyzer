@@ -2,7 +2,7 @@
 import { RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, SubConflict } from '@/lib/api'
 import { MatchResult, Overlay, PlayerRow, RosterEntry, Team } from '@/lib/types'
 import { cn, fmtClock, isGk, mainRoster, playerName, teamInfo } from '@/lib/utils'
 
@@ -44,6 +44,11 @@ interface Props {
 export default function KickoffNaming({ matchId, result, src, rosters, team, lineup, onAddName, onChanged }: Props) {
   const [overlay, setOverlay] = useState<Overlay | null | undefined>(undefined)
   useEffect(() => { loadOverlay(matchId).then(setOverlay) }, [matchId])
+  // 이름을 장면 구간에만 붙이려고 서버가 조각을 자르면 상자 데이터가 바뀐다 → 다시 받는다
+  const reloadOverlay = async () => {
+    overlayCache.delete(matchId)
+    setOverlay(await loadOverlay(matchId))
+  }
 
   // 조각 id → 지금 기록상의 선수, 그리고 자동 정리가 짐작으로 붙인 조각인지
   const head = useMemo(() => {
@@ -239,7 +244,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   }, [k, byK, head, showOthers, us, suspectIds, otherPick])
   // 조각마다 유력한 이름 순서(자리·옷 색·시간으로 추정) — 오른쪽 칸의 이름 단추를 이 순서로 놓는다
   const [ranks, setRanks] = useState<Record<string, string[]>>({})
-  const [subConflicts, setSubConflicts] = useState<[string, string][]>([])
+  const [subConflicts, setSubConflicts] = useState<SubConflict[]>([])
   useEffect(() => {
     let live = true
     api.nameRanks(matchId, us).then(r => { if (live) { setRanks(r.ranks); setSubConflicts(r.sub_conflicts ?? []) } })
@@ -357,7 +362,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   const confirmScene = async () => {
     setConfirming(true)
     try {
-      const r = await api.confirmPlayers(matchId, sceneGuesses.map(x => x.tid))
+      const r = await api.confirmPlayers(matchId, sceneGuesses.map(x => x.tid), k != null ? timeOf(k) : undefined)
       await onChanged()
       toast.success(`이 장면의 물음표 ${r.confirmed.length}개를 확정했습니다`
         + (r.skipped.length ? ` (${r.skipped.length}개는 같은 이름의 확인된 조각과 한 장면에 겹쳐 건너뜀)` : ''))
@@ -404,19 +409,29 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           <span className="text-ink-500"> — 이름 없는 조각에 이름을 넣으면, 자동 정리가 같은 사람으로 묶어 둔 다른 장면에도 물음표로 따라 붙습니다.</span>
         </p>
       )}
-      {subConflicts.map(([a, b]) => (
-        <p key={`${a}>${b}`} className="note !text-amber-200">
-          교체 기록은 &lsquo;{a} → {b}&rsquo;인데, {a}이(가) {b}의 첫 장면 뒤에도 확인돼 있습니다. 둘 중 하나가 다른 사람일 수 있어 이 교체는 이름 추정에 쓰지 않았습니다.
-          교체가 아니면 위 &lsquo;명단 정하기&rsquo;에서 교체를 지우고, 맞으면 교체 뒤의 {a} 이름을 고쳐 주세요.
-        </p>
+      {subConflicts.map(c => (
+        <div key={`${c.out}>${c.in}`} className="note !text-amber-200 space-y-1">
+          <p>
+            교체 &lsquo;{c.out} → {c.in}&rsquo;(약 <span className="num">{fmtClock(c.at_s - off)}</span>)와 어긋나는 확인된 이름이 {c.pieces.length}개 있습니다
+            — 교체 뒤의 {c.out}, 교체 전의 {c.in}. 자동으로 바꾸지 않으니, 눌러서 보고 틀린 쪽만 고쳐 주세요.
+          </p>
+          <div className="flex flex-wrap gap-1">
+            {c.pieces.map(q => (
+              <button key={q.track_id} type="button" className="rounded-full border border-amber-300/60 px-2 py-0.5 text-xs hover:bg-amber-300/10"
+                onClick={() => { seekTime((q.name === c.out ? Math.max(q.from_s, c.at_s) : q.from_s) + 1); setTimeout(() => pickBox(q.track_id), 500) }}>
+                {q.name} <span className="num">{fmtClock(q.from_s - off)}~{fmtClock(q.to_s - off)}</span> 보기
+              </button>
+            ))}
+          </div>
+        </div>
       ))}
       <ol className="text-xs text-ink-400 list-decimal pl-4 space-y-0.5">
-        <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 상자를 누르고 오른쪽 칸에서 명단의 이름을 누릅니다. 노란 테두리 이름이 가장 유력한 순서이고, 이름은 이 장면의 그 사람에게 붙습니다.</li>
+        <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 상자를 누르고 오른쪽 칸에서 명단의 이름을 누릅니다. 노란 테두리 이름이 가장 유력한 순서이고, 이름은 이 장면의 그 사람에게 붙습니다. <b className="text-ink-200">한 번 넣거나 확인한 장면의 이름은 잠겨서</b>, 다른 장면을 고쳐도 바뀌지 않습니다.</li>
         <li>화면의 물음표 이름이 모두 맞으면 <b className="text-ink-200">&lsquo;이 장면 물음표 전부 맞음&rsquo;</b>을 한 번 누릅니다.</li>
         <li><b className="text-ink-200">&lsquo;다음 장면&rsquo;</b>을 누르면 넣은 이름으로 나머지를 다시 추정하고, 확인할 사람이 가장 많은 장면으로 갑니다.</li>
       </ol>
       <p className="text-[11px] text-ink-500">
-        이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;을 누르면 맞바뀝니다. 빨간 &lsquo;겹침&rsquo;은 한 장면에 같은 이름이 둘인 것이라, 맞는 쪽 칸에서 &lsquo;이 사람이 맞음&rsquo;을 누르세요.
+        이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;을 누르면 맞바뀝니다. 빨간 &lsquo;겹침&rsquo;은 한 장면에 같은 이름이 둘인 것이라, 맞는 쪽 칸에서 &lsquo;이 사람이 맞음&rsquo;을 누르세요(다른 쪽은 겹친 구간만 이름이 빠지고, 다른 장면의 이름은 그대로입니다).
         다른 팀 선수가 {usName}(으)로 잡혀 있으면 오른쪽 칸의 &lsquo;{teamInfo(result.match, us === 'home' ? 'away' : 'home').name} 선수&rsquo;, 우리 선수인데 상자가 없으면 &lsquo;상자 없는 사람 찾기&rsquo;를 쓰세요.
       </p>
 
@@ -548,6 +563,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
               matchId={matchId} result={result} s={x} span={spans.get(x.tid)}
               video={video} frameTick={frameTick} W={W} H={H} roster={rosters[x.p.team]}
               lineup={lineup} ranked={ranks[x.tid]} takenHere={new Map(seen.filter(o => o.tid !== x.tid && isNamed(o)).map(o => [o.p.display_name!, o.tid]))}
+              atS={k != null ? timeOf(k) : undefined} onOverlayChanged={reloadOverlay} onRetarget={setActive}
               active={active === x.tid} onFocus={() => setActive(x.tid)}
               cardRef={el => { if (el) cards.current.set(x.tid, el); else cards.current.delete(x.tid) }}
               onSeekTime={seekTime} onAddName={onAddName} onChanged={onChanged} />
@@ -559,11 +575,13 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   )
 }
 
-function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lineup, ranked, takenHere, active, onFocus, cardRef,
-  onSeekTime, onAddName, onChanged }: {
+function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lineup, ranked, takenHere, atS, onOverlayChanged, onRetarget,
+  active, onFocus, cardRef, onSeekTime, onAddName, onChanged }: {
   matchId: number; result: MatchResult; s: Seen; span?: [number, number]
   video: RefObject<HTMLVideoElement>; frameTick: number; W: number; H: number
   roster?: RosterEntry[]; lineup: string[]; ranked?: string[]; takenHere: Map<string, string>; active: boolean; onFocus: () => void
+  /** 지금 장면의 영상 시각 — 이름을 이 장면의 구간에만 붙인다 */
+  atS?: number; onOverlayChanged: () => Promise<void>; onRetarget: (tid: string) => void
   cardRef: (el: HTMLElement | null) => void; onSeekTime: (t: number) => void
   onAddName: (name: string) => Promise<void>; onChanged: () => Promise<void>
 }) {
@@ -603,9 +621,12 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
     setBusy(true)
     try {
       // 이 장면의 조각(tid)에 넣는다 — 다른 선수로 묶여 있었으면 서버가 떼어 내 따로 이름을 붙인다
-      const r = await api.updatePlayer(matchId, tid, body)
-      await onChanged()
-      toast.success(ok(r.merged_into))
+      const r = await api.updatePlayer(matchId, tid, body.display_name && atS != null ? { ...body, at_s: atS } : body)
+      await Promise.all([r.overlay_changed ? onOverlayChanged() : Promise.resolve(), onChanged()])
+      if (r.track_id && r.track_id !== tid) onRetarget(r.track_id)
+      toast.success(r.cut?.length
+        ? `${body.display_name}(으)로 정했습니다. 같은 장면 다른 자리의 ${body.display_name} 상자는 겹친 구간만 이름을 뺐습니다 (다른 장면의 이름은 그대로)`
+        : ok(r.merged_into))
     } catch (e) {
       const msg = (e as Error).message
       // 같은 이름이 같은 장면 다른 자리에 있다는 오류: 이 칸에 '이 사람이 맞음'·'그 장면 보기'를 띄운다
@@ -630,13 +651,15 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
   const swap = async (n: string, otherTid: string) => {
     setBusy(true)
     try {
-      await api.swapPlayers(matchId, tid, otherTid)
-      await onChanged()
-      toast.success(`${n}와(과) 이름을 맞바꿨습니다`, {
+      const r = await api.swapPlayers(matchId, tid, otherTid, atS)
+      await Promise.all([r.overlay_changed ? onOverlayChanged() : Promise.resolve(), onChanged()])
+      const a = r.a ?? tid, b = r.b ?? otherTid
+      if (a !== tid) onRetarget(a)
+      toast.success(`${n}와(과) 이름을 맞바꿨습니다 (이 장면의 구간만)`, {
         duration: 12000,
         action: {
           label: '되돌리기',
-          onClick: () => { api.swapPlayers(matchId, tid, otherTid).then(onChanged).then(() => toast.success('되돌렸습니다'))
+          onClick: () => { api.swapPlayers(matchId, a, b, atS).then(onChanged).then(() => toast.success('되돌렸습니다'))
             .catch(e => toast.error((e as Error).message)) },
         },
       })
@@ -675,7 +698,7 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
           <div className="rounded border border-red-500/40 bg-red-500/10 p-1.5 space-y-1.5" role="alert">
             <p className="text-[11px] text-red-200">
               &lsquo;{clash.name}&rsquo; 이름이 {clash.when ? `${clash.when}에 ` : ''}같은 화면 다른 자리의 사람에게도 붙어 있습니다.
-              이 사람이 {clash.name}이(가) 맞으면 아래를 누르세요. 그 다른 자리 사람은 이름이 빠져 다시 넣을 수 있습니다.
+              이 사람이 {clash.name}이(가) 맞으면 아래를 누르세요. 그 다른 자리 사람은 겹친 구간만 이름이 빠지고, 다른 장면의 이름은 그대로 남습니다.
             </p>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="btn-primary !py-0.5 !px-2 text-xs" disabled={busy} onClick={() => pick(clash.name, true)}>
@@ -692,7 +715,7 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
           <div className="rounded border border-red-500/40 bg-red-500/10 p-1.5 space-y-1.5">
             <p className="text-[11px] text-red-200">이 장면에 &lsquo;{p.display_name}&rsquo;이(가) 둘입니다. 이 사람이 맞으면 아래를, 아니면 다른 이름을 누르세요.</p>
             <button type="button" className="btn-primary !py-0.5 !px-2 text-xs" disabled={busy} onClick={() => pick(p.display_name!, true)}>
-              이 사람이 {p.display_name} 맞음 (다른 쪽은 이름 빼기)
+              이 사람이 {p.display_name} 맞음 (다른 쪽은 겹친 구간만 이름 빼기)
             </button>
           </div>
         )}

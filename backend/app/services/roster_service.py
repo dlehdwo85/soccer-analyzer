@@ -430,11 +430,12 @@ def confirm_guesses(db: Session, match: Match, track_ids: List[str], tol_s: floa
     return {"confirmed": done, "skipped": skipped, "dropped": dropped}
 
 
-def same_person_clash(db: Session, match: Match, p: MatchPlayer, tol_s: float = OVERLAP_TOL_S) -> List[MatchPlayer]:
+def same_person_clash(db: Session, match: Match, p: MatchPlayer, tol_s: float = OVERLAP_TOL_S,
+                      overlay: Optional[Dict] = None) -> List[MatchPlayer]:
     """p와 같은 선수로 묶인 '확인된' 조각 중 p와 같은 장면에 함께 보이는 것 (묶음 안쪽·여러 단계로 묶인 조각까지 본다).
     이름을 합칠 때의 검사는 대표끼리만 보아, 묶음 안에서 같은 이름이 한 장면에 둘 생기는 일이 있었다."""
     try:
-        overlay = _overlay(match) or {}
+        overlay = overlay if overlay is not None else (_overlay(match) or {})
     except (ValueError, TypeError, OSError):      # 위치 데이터가 깨진 경기: 장면 겹침을 볼 수 없으니 점검을 건너뛴다
         return []
     rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).all()

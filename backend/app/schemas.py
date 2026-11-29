@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -58,6 +58,25 @@ class MatchUpdate(BaseModel):
     lineup: Optional[Dict[Literal["home", "away"], List[str]]] = None
     # 경기 중 교체 [[나간 선수, 들어온 선수], ...] — 이름 배우기가 들어오기 전·나간 뒤에는 그 이름을 붙이지 않는다
     subs: Optional[Dict[Literal["home", "away"], List[List[str]]]] = None
+    # 포지션 배치: {"shape": "4-1-3-2", "gk": "경민", "lines": [[수비 왼쪽→오른쪽], ..., [공격 왼쪽→오른쪽]]} — 이름 추정에 쓴다
+    formation: Optional[Dict[Literal["home", "away"], Optional[Dict[str, Any]]]] = None
+
+    @field_validator("formation")
+    @classmethod
+    def check_formation(cls, v):
+        if v is None:
+            return v
+        out = {}
+        for side, f in v.items():
+            if not f:
+                out[side] = None
+                continue
+            lines = f.get("lines") or []
+            if not isinstance(lines, list) or len(lines) > 6 or any(not isinstance(ln, list) or len(ln) > 6 for ln in lines):
+                raise ValueError("배치는 6줄, 한 줄에 6명까지입니다")
+            out[side] = {"shape": str(f.get("shape") or "")[:20], "gk": (str(f.get("gk") or "").strip()[:100] or None),
+                         "lines": [[str(n or "").strip()[:100] for n in ln] for ln in lines if ln]}
+        return out
 
     @field_validator("home_team_color", "away_team_color", "referee_color", "home_gk_color", "away_gk_color")
     @classmethod
@@ -112,6 +131,7 @@ class MatchOut(BaseModel):
     away_team_id: Optional[int] = None
     lineup: Dict[str, List[str]] = Field(default_factory=dict)
     subs: Dict[str, List[List[str]]] = Field(default_factory=dict)
+    formation: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StatusOut(BaseModel):
@@ -164,16 +184,20 @@ class PlayerUpdate(BaseModel):
     excluded: Optional[bool] = None
     # 같은 이름이 같은 장면 다른 자리에 있다는 충돌을 사용자가 '이 사람이 맞다'로 정함 → 겹친 쪽 조각의 이름을 뺀다
     force: Optional[bool] = None
+    # 경기 화면의 이 장면(영상 시각, 초)에서 넣은 이름 → 그 장면의 구간에만 붙이고, 확인된 다른 장면의 이름은 그대로 둔다
+    at_s: Optional[float] = Field(default=None, ge=0)
 
 
 class SwapRequest(BaseModel):
     a: str
     b: str
+    at_s: Optional[float] = Field(default=None, ge=0)
 
 
 class ConfirmRequest(BaseModel):
     # 경기 화면 한 장면에서 '전부 맞음'으로 확정할 추정(물음표) 조각들
     track_ids: List[str] = Field(default_factory=list, max_length=40)
+    at_s: Optional[float] = Field(default=None, ge=0)
 
 
 class MergeRequest(BaseModel):

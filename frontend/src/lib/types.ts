@@ -36,12 +36,17 @@ export interface Match {
   lineup?: Partial<Record<Team, string[]>>
   /** 경기 중 교체 [나간 선수, 들어온 선수] — 이름 추정이 들어오기 전·나간 뒤에는 그 이름을 붙이지 않는다 */
   subs?: Partial<Record<Team, [string, string][]>>
+  /** 포지션 배치 — 이름 추정이 자리로 이름을 가리는 데 쓴다 */
+  formation?: Partial<Record<Team, Formation | null>>
 }
+
+/** 포지션 배치: lines는 수비 줄부터 공격 줄까지, 줄마다 왼쪽 → 오른쪽 이름(빈 자리는 '') */
+export interface Formation { shape: string; gk: string | null; lines: string[][] }
 
 export type MatchInput = Pick<Match,
   'title' | 'date' | 'field_type' | 'home_team_name' | 'away_team_name' | 'home_team_color' |
   'away_team_color' | 'referee_color' | 'home_gk_color' | 'away_gk_color' | 'home_attacks' | 'halftime_s' |
-  'home_team_id' | 'away_team_id' | 'lineup' | 'subs'>
+  'home_team_id' | 'away_team_id' | 'lineup' | 'subs' | 'formation'>
 
 export interface RosterEntry { number: number | null; name: string }
 
