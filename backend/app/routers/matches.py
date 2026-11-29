@@ -546,6 +546,16 @@ def learn_names(match_id: int, team: str = Query(default="home", pattern="^(home
     return {"eval": ev, **res, "applied": apply}
 
 
+@router.get("/{match_id}/players/name-ranks")
+def name_ranks(match_id: int, team: str = Query(default="home", pattern="^(home|away)$"), db: Session = Depends(get_db)):
+    """확인 안 된 조각마다 유력한 이름 순서(경기 화면 이름 단추 순서). 위치 데이터가 없으면 빈 목록."""
+    from app.services import name_learning
+    try:
+        return name_learning.rank_names(db, _get(db, match_id), team)
+    except ValueError:
+        return {"ranks": {}, "sub_conflicts": []}
+
+
 @router.get("/{match_id}/players/team-suspects")
 def team_suspects(match_id: int, db: Session = Depends(get_db)):
     """옷 색이 자기 팀보다 반대 팀에 확실히 가까운 조각 — 팀을 잘못 본 것일 수 있다(선수 정리에서 옮기기)."""

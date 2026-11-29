@@ -154,6 +154,9 @@ export const api = {
   /** 같은 장면의 두 사람 이름이 서로 바뀌었을 때 맞바꾼다 (같은 두 조각으로 다시 부르면 되돌아간다) */
   swapPlayers: (id: number, a: string, b: string) =>
     req<{ ok: boolean }>(`/api/matches/${id}/players/swap`, json('POST', { a, b })),
+  /** 확인 안 된 조각마다 유력한 이름 순서(이름 단추 순서)와, 확인된 이름과 어긋나 쓰지 않은 교체 기록 */
+  nameRanks: (id: number, team: Team) =>
+    req<{ ranks: Record<string, string[]>; sub_conflicts: [string, string][] }>(`/api/matches/${id}/players/name-ranks?team=${team}`),
   /** 한 장면의 추정(물음표) 조각을 한 번에 확정한다. 같은 이름의 확인된 조각과 한 장면에 겹치는 것은 건너뛴다 */
   confirmPlayers: (id: number, trackIds: string[]) =>
     req<{ ok: boolean; confirmed: string[]; skipped: string[]; dropped: number }>(

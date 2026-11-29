@@ -688,6 +688,9 @@ def test_learn_names_suggests_from_confirmed_pieces(client):
         assert client.patch(f"{url}/players/{t}", json={"display_name": n}).status_code == 200
     r = client.post(f"{url}/players/learn-names?team=home&apply=false&min_margin=0").json()
     assert {(x["track_id"], x["name"]) for x in r["items"]} >= {(u, "에이")} and r["applied"] is False
+    # 이름 단추 순서: u는 같은 장면에 보인 '비'를 빼고 '에이'가 1순위
+    ranks = client.get(f"{url}/players/name-ranks?team=home").json()
+    assert ranks["ranks"][u] == ["에이"] and ranks["sub_conflicts"] == []
     r = client.post(f"{url}/players/learn-names?team=home&apply=true&min_margin=0").json()
     ei = next(p for p in client.get(f"{url}/result").json()["players"] if p["display_name"] == "에이")
     assert u in ei["guessed_from"]
@@ -804,6 +807,16 @@ def test_learn_scores_piece_inside_long_piece_span():
     pl = Player("갑", "L", [long], set(long.frames))
     sc = _scores(pc, {"갑": pl}, 1.0)
     assert sc and sc[0][1] == "갑" and sc[0][2]["gap"] == 0.0
+
+
+def test_subs_that_contradict_confirmed_names_are_not_applied():
+    """교체 [나간, 들어온] 기록이 확인된 이름과 어긋나면(나간 선수가 들어온 선수의 첫 장면 뒤에도 확인돼 있음) 쓰지 않고 알려 준다."""
+    from app.services.name_learning import Piece, Player, _usable_subs
+    out_p = Player("성현", "A", [Piece("A", set(), 0.0, 600.0, 600.0, None, None), Piece("A2", set(), 900.0, 1100.0, 200.0, None, None)])
+    in_p = Player("진원랑", "B", [Piece("B", set(), 620.0, 700.0, 80.0, None, None)])
+    assert _usable_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]]) == ([], [["성현", "진원랑"]])
+    out_p.pieces.pop()
+    assert _usable_subs({"성현": out_p, "진원랑": in_p}, [["성현", "진원랑"]]) == ([["성현", "진원랑"]], [])
 
 
 def test_team_color_suspects(client):

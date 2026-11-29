@@ -102,8 +102,27 @@ def _model(db: Session, match: Match, team: str):
         subs = (json.loads(match.lineup_json or "{}").get("subs") or {}).get(team) or []
     except ValueError:
         subs = []
+    subs, conflicts = _usable_subs(players, subs)
     _apply_subs(players, subs)
-    return players, unknown, step, subs
+    return players, unknown, step, subs, conflicts
+
+
+SUB_CONFLICT_S = 10.0      # 나간 선수가 들어온 선수의 첫 장면보다 이만큼 넘게 뒤에도 확인돼 있으면 교체 기록과 이름이 어긋난 것
+
+
+def _usable_subs(players: Dict[str, Player], subs: List) -> Tuple[List, List]:
+    """교체 기록 중 사람이 확인한 이름과 어긋나지 않는 것만 쓴다. 어긋난 것(나간 선수가 들어온 선수의 첫 장면 뒤에도
+    확인돼 있음)은 그대로 쓰면 두 선수 모두 그 시간대의 어떤 조각에도 붙을 수 없게 되어 추정이 막힌다 → 빼고 알려 준다.
+    (3경기 2쿼터: 성현 → 진원랑 교체인데 성현이 18분까지, 진원랑이 10분부터 확인돼 두 이름이 추정에서 통째로 빠졌다)"""
+    ok, bad = [], []
+    for pair in subs:
+        out, inn = players.get(pair[0]), players.get(pair[1])
+        if out and inn and out.pieces and inn.pieces \
+                and max(q.t1 for q in out.pieces) > min(q.t0 for q in inn.pieces) + SUB_CONFLICT_S:
+            bad.append([pair[0], pair[1]])
+        else:
+            ok.append(pair)
+    return ok, bad
 
 
 def _apply_subs(players: Dict[str, Player], subs: List) -> None:
@@ -164,7 +183,7 @@ def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[P
 
 def evaluate(db: Session, match: Match, team: str, detail: bool = False) -> Dict:
     """확인된 조각을 하나씩 가리고 나머지로 맞혀 본다. 여유(margin)별 정답률."""
-    players, _, step, _subs = _model(db, match, team)
+    players, _, step, _subs, _bad = _model(db, match, team)
     rows = []
     for name, pl in players.items():
         if len(pl.pieces) < 2:
@@ -195,7 +214,7 @@ def evaluate(db: Session, match: Match, team: str, detail: bool = False) -> Dict
 def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) -> Dict:
     """이름 없는 조각에 추정 이름을 붙인다(apply면 저장). 가장 자신 있는 조각부터 하나씩 붙이고,
     붙인 조각도 그 선수의 자리로 쳐서 다음 조각과 같은 장면에 겹치지 않게 한다."""
-    players, unknown, step, subs = _model(db, match, team)
+    players, unknown, step, subs, sub_conflicts = _model(db, match, team)
     done: List[Dict] = []
     assigned: set = set()
     left = list(unknown)
@@ -249,4 +268,17 @@ def learn(db: Session, match: Match, team: str, apply: bool, min_margin: float) 
                 r.merged_into, r.auto_merged, r.display_name, r.jersey_number = None, False, None, None
     if apply:
         db.commit()
-    return {"suggested": len(done), "unknown": len(unknown), "cleared": cleared, "items": done}
+    return {"suggested": len(done), "unknown": len(unknown), "cleared": cleared, "items": done, "sub_conflicts": sub_conflicts}
+
+
+def rank_names(db: Session, match: Match, team: str, top: int = 4) -> Dict:
+    """확인 안 된 조각(이름 없음·물음표)마다 유력한 이름 순서. 같은 장면에 이미 확인돼 보이는 이름은 뺀다.
+    경기 화면의 이름 단추를 이 순서로 놓는다 — 사람이 명단 전체에서 찾지 않고 앞쪽 두세 개에서 고른다.
+    3경기 2쿼터에서 확인된 69조각을 하나씩 가리고 재 보니, 정답이 후보에 남아 있는 52조각 중 50조각이 3순위 안이었다."""
+    players, unknown, step, _subs, sub_conflicts = _model(db, match, team)
+    ranks = {}
+    for r, pc in unknown:
+        sc = _scores(pc, players, step)
+        if sc:
+            ranks[r.track_id] = [n for _, n, _ in sc[:top]]
+    return {"ranks": ranks, "sub_conflicts": sub_conflicts}
