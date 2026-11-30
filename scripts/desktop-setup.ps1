@@ -80,9 +80,14 @@ if ($Stage -contains 'secrets') {
   Say "잠긴 묶음을 받습니다"
   & $Curl -L --fail --retry 5 -o $enc "$Pub/handover/$Code/bundle.enc"
   if ($LASTEXITCODE -ne 0) { throw "잠긴 묶음을 받지 못했습니다. 이사 코드를 확인하세요." }
-  Say "예전 PC에서 정한 암호를 입력하세요 (화면에 보이지 않습니다)"
-  & $openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in $enc -out $tar
-  if ($LASTEXITCODE -ne 0) { Remove-Item $tar -ErrorAction SilentlyContinue; throw "암호가 맞지 않습니다. 다시 실행해 주세요." }
+  Say "예전 PC에서 정한 암호를 입력하세요 (입력한 글자는 * 로 표시됩니다. 안 찍히면 한/영 키로 영문 입력으로 바꾸세요)"
+  $sec = Read-Host -Prompt '암호' -AsSecureString
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+  try { $env:SA_HANDOVER_PASS = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+  $rc = 1
+  try { & $openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in $enc -out $tar -pass env:SA_HANDOVER_PASS; $rc = $LASTEXITCODE }
+  finally { Remove-Item Env:SA_HANDOVER_PASS -ErrorAction SilentlyContinue }
+  if ($rc -ne 0) { Remove-Item $tar -ErrorAction SilentlyContinue; throw "암호가 맞지 않습니다. 다시 실행해 주세요." }
   & $Tar -xf $tar -C $Bundle
   if ($LASTEXITCODE -ne 0) { throw "묶음을 풀지 못했습니다" }
   Remove-Item $tar, $enc -Force
