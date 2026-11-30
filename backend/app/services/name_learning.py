@@ -36,6 +36,11 @@ W_FORM = 6.0
 # 팀은 경기장 전체가 아니라 좁게 뭉쳐 움직인다: 수비 줄 ~ 공격 줄의 길이 방향 범위, 좌우 폭(경기장 폭 대비)
 FORM_X, FORM_Y_SCALE = (0.36, 0.64), 0.5
 FORM_MIN_FIT = 6           # 확인된 선수가 이만큼 넘으면 이 팀의 실제 간격에 맞춰 틀을 다시 맞춘다
+# 팀은 한 덩어리로 경기장을 오르내린다 → 배치 자리는 '그때 함께 보인 동료들의 가운데'를 기준으로 잰다.
+# 3경기 2쿼터(확인된 183조각)에서 이름을 하나도 모를 때: 경기장 고정 자리 1순위 37%·3순위 안 69% → 동료 가운데 기준 60%·89%,
+# 한 장면에 함께 보이는 조각을 이름과 1:1로 맞추면(동시 배정) 1순위 70%. 실제 간격: 수비~공격 줄 0.26, 좌우 끝 0.45(경기장 비율)
+FORM_REL = (0.24, 0.5)     # 줄 사이 전체 길이(경기장 길이 대비), 좌우 전체 폭(경기장 폭 대비)
+FORM_REL_MIN_MATES = 4.0   # 평균 이만큼(자기 포함)은 함께 보여야 가운데를 믿는다
 # 1등과 2등 점수 차이가 이만큼 넘을 때만 추정으로 붙인다: 3경기 2쿼터 가리고 맞히기에서 절반을 92%로 맞혔다
 DEFAULT_MARGIN = 0.8
 
@@ -50,6 +55,8 @@ class Piece:
     pos: Optional[Tuple[float, float]]
     app: Optional[np.ndarray]
     gk: bool = False
+    # 함께 보인 같은 팀 필드 선수들의 가운데에서 본 자리(경기장 비율). 함께 보인 사람이 적으면 None
+    rel: Optional[Tuple[float, float]] = None
 
 
 @dataclass
@@ -63,6 +70,8 @@ class Player:
     not_after: Optional[float] = None
     # 포지션 배치의 자리(경기장 좌표 0~1, 전반 기준). 후반(flip_after 뒤)에는 좌우·앞뒤가 뒤집힌다
     slot: Optional[Tuple[float, float]] = None
+    # 같은 자리를 팀 가운데 기준으로 (전반 기준, 후반에는 부호가 뒤집힌다)
+    slot_rel: Optional[Tuple[float, float]] = None
     flip_after: Optional[float] = None
     gk_slot: bool = False
 
@@ -95,13 +104,16 @@ def _model(db: Session, match: Match, team: str):
     cache: Dict = {}
     players: Dict[str, Player] = {}
     unknown: List[Tuple[MatchPlayer, Piece]] = []
+    mine: List[Tuple[MatchPlayer, MatchPlayer, Piece]] = []
     for r in rows:
         h = by_id[heads[r.track_id]]
         if h.excluded or h.team != team or r.excluded:
             continue
         pc = _piece(r, tracks, step, start, cache)
-        if pc is None:
-            continue
+        if pc is not None:
+            mine.append((r, h, pc))
+    _relative_positions([pc for _, _, pc in mine])
+    for r, h, pc in mine:
         confirmed = bool(h.display_name) and (r is h or not r.auto_merged)
         if confirmed:
             pl = players.setdefault(h.display_name, Player(h.display_name, h.track_id))
@@ -117,6 +129,22 @@ def _model(db: Session, match: Match, team: str):
     _apply_formation(players, (lj.get("formation") or {}).get(team), subs, match, team, start)
     conflicts = _apply_subs(players, subs)
     return players, unknown, step, subs, conflicts
+
+
+def _relative_positions(pieces: List[Piece]) -> None:
+    """조각마다 '함께 보인 같은 팀 필드 선수들의 가운데'에서 본 자리를 붙인다(Piece.rel).
+    프레임별 자리는 서버에 없어, 함께 보인 조각들의 평균 자리를 겹친 시간만큼 무게를 두어 가운데로 삼는다."""
+    field = [q for q in pieces if q.pos and not q.gk and q.frames]
+    for pc in field:
+        sx = sy = den = 0.0
+        for q in field:
+            if q.t1 < pc.t0 or q.t0 > pc.t1:
+                continue
+            o = len(pc.frames) if q is pc else len(pc.frames & q.frames)
+            if o:
+                sx, sy, den = sx + q.pos[0] * o, sy + q.pos[1] * o, den + o
+        if den / len(pc.frames) >= FORM_REL_MIN_MATES:
+            pc.rel = (pc.pos[0] - sx / den, pc.pos[1] - sy / den)
 
 
 def _attack_dirs(match: Match, team: str) -> Tuple[Optional[int], Optional[int]]:
@@ -178,11 +206,37 @@ def _apply_formation(players: Dict[str, Player], form: Optional[Dict], subs: Lis
             ax, bx = fit[0]
         if fit[1] and 0.15 <= fit[1][0] <= 1.0:
             ay, by = fit[1]
+    # 팀 가운데 기준 틀: 처음 배치(교체로 들어온 선수는 빼고)의 가운데가 0. 확인된 선수가 충분하면 이 팀의 실제 간격으로
+    base = [v for n, v in raw.items() if not any(n == pair[1] for pair in subs)] or list(raw.values())
+    mx, my = sum(v[0] for v in base) / len(base), sum(v[1] for v in base) / len(base)
+    rx, ry = FORM_REL
+    robs = []
+    for n, pl in players.items():
+        if n not in raw:
+            continue
+        for q in pl.pieces:
+            if q.rel:
+                d = d1 if ht is None or q.t0 < ht else d2
+                robs.append((raw[n], (q.rel[0] * d, q.rel[1] * d), q.secs))
+    ox = oy = 0.0
+    if len({o[0] for o in robs}) >= FORM_MIN_FIT:
+        w = np.sqrt(np.array([o[2] for o in robs]))
+        for axis in (0, 1):
+            t = np.array([o[0][axis] for o in robs]) - (mx, my)[axis]
+            y = np.array([o[1][axis] for o in robs])
+            if np.ptp(t) < 0.3:
+                continue
+            a, b = np.linalg.lstsq(np.stack([t, np.ones_like(t)], 1) * w[:, None], y * w, rcond=None)[0]
+            if axis == 0 and 0.1 <= a <= 0.5:
+                rx, ox = float(a), float(b)
+            if axis == 1 and 0.2 <= a <= 0.9:
+                ry, oy = float(a), float(b)
     gk = (form or {}).get("gk")
     for n, (fx, fy) in raw.items():
         pl = players.setdefault(n, Player(n, ""))
         x, y = ax * fx + bx, ay * fy + by
         pl.slot = (x, y) if d1 == 1 else (1 - x, 1 - y)
+        pl.slot_rel = ((rx * (fx - mx) + ox) * d1, (ry * (fy - my) + oy) * d1)
         pl.flip_after = ht if (d2 is not None and d2 != d1) else None
     if gk:
         players.setdefault(gk, Player(gk, "")).gk_slot = True
@@ -272,7 +326,10 @@ def _scores(pc: Piece, players: Dict[str, Player], step: float, skip: Optional[P
         # 자리만 59%, 옷 색만 57%, 함께 쓰면 79%. 사라져 있던 틈은 약한 단서라 작게 둔다.
         # 배치 자리와의 거리(폭 방향은 경기장 비율로 줄여 길이 기준으로 맞춘다)
         form_d = None
-        if pc.pos and pl.slot:
+        if pc.rel and pl.slot_rel:
+            sgn = 1.0 if pl.flip_after is None or pc.t0 < pl.flip_after else -1.0
+            form_d = float(np.hypot(pc.rel[0] - sgn * pl.slot_rel[0], (pc.rel[1] - sgn * pl.slot_rel[1]) * 0.65))
+        elif pc.pos and pl.slot:
             sx, sy = pl.slot if pl.flip_after is None or pc.t0 < pl.flip_after else (1 - pl.slot[0], 1 - pl.slot[1])
             form_d = float(np.hypot(pc.pos[0] - sx, (pc.pos[1] - sy) * 0.65))
         score = W_GAP * min(gap, 120.0) + W_POS * (pos_d if pos_d is not None else 0.15) \
@@ -378,10 +435,88 @@ def rank_names(db: Session, match: Match, team: str, top: int = 4) -> Dict:
     """확인 안 된 조각(이름 없음·물음표)마다 유력한 이름 순서. 같은 장면에 이미 확인돼 보이는 이름은 뺀다.
     경기 화면의 이름 단추를 이 순서로 놓는다 — 사람이 명단 전체에서 찾지 않고 앞쪽 두세 개에서 고른다.
     3경기 2쿼터에서 확인된 69조각을 하나씩 가리고 재 보니, 정답이 후보에 남아 있는 52조각 중 50조각이 3순위 안이었다."""
-    players, unknown, step, _subs, sub_conflicts = _model(db, match, team)
+    players, unknown, step, subs, sub_conflicts = _model(db, match, team)
+    scored = {r.track_id: (pc, sc) for r, pc in unknown for sc in [_scores(pc, players, step)] if sc}
     ranks = {}
-    for r, pc in unknown:
-        sc = _scores(pc, players, step)
-        if sc:
-            ranks[r.track_id] = [n for _, n, _ in sc[:top]]
+    for tid, (pc, sc) in scored.items():
+        order = [n for _, n, _ in sc]
+        first = _scene_pick(tid, scored, subs)
+        if first and first in order:
+            order.remove(first)
+            order.insert(0, first)       # 한 장면의 사람들을 이름과 1:1로 맞춘 결과를 맨 앞에
+        ranks[tid] = order[:top]
     return {"ranks": ranks, "sub_conflicts": sub_conflicts}
+
+
+def _assign(cost: np.ndarray) -> List[Tuple[int, int]]:
+    """비용 행렬(행 ≤ 열)의 최소 비용 1:1 짝짓기 [(행, 열)]."""
+    n, m = cost.shape
+    inf = float("inf")
+    u, v, p, way = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
+    for i in range(1, n + 1):
+        p[0], j0 = i, 0
+        minv, used = [inf] * (m + 1), [False] * (m + 1)
+        while True:
+            used[j0] = True
+            i0, delta, j1 = p[j0], inf, 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cur = cost[i0 - 1, j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j], way[j] = cur, j0
+                    if minv[j] < delta:
+                        delta, j1 = minv[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    return [(p[j] - 1, j - 1) for j in range(1, m + 1) if p[j]]
+
+
+NO_FIT = 1e6
+
+
+def _scene_pick(tid: str, scored: Dict, subs: List) -> Optional[str]:
+    """이 조각의 가운데 장면에 함께 보이는 확인 안 된 조각들을 이름과 1:1로 맞췄을 때 이 조각에 돌아오는 이름.
+    한 사람씩 따로 보면 가까운 자리 둘(예: 가운데 수비 둘)이 같은 이름으로 몰리는데, 함께 맞추면 서로 갈린다.
+    교체로 자리를 이어받는 두 이름(나간·들어온)은 한 자리로 친다."""
+    pc, _ = scored[tid]
+    k = sorted(pc.frames)[len(pc.frames) // 2]
+    here = [t for t, (q, _) in scored.items() if k in q.frames and q.gk == pc.gk]
+    if len(here) < 2:
+        return None
+    group: Dict[str, str] = {}
+    for pair in subs:
+        a, b = group.get(pair[0], pair[0]), group.get(pair[1], pair[1])
+        group[pair[0]] = group[pair[1]] = a
+        for n, g in list(group.items()):
+            if g == b:
+                group[n] = a
+    cols: Dict[str, int] = {}
+    best: Dict[Tuple[int, int], Tuple[float, str]] = {}
+    for i, t in enumerate(here):
+        for s, n, _ in scored[t][1]:
+            j = cols.setdefault(group.get(n, n), len(cols))
+            if (i, j) not in best or s < best[(i, j)][0]:
+                best[(i, j)] = (s, n)
+    if len(cols) < len(here):
+        return None
+    cost = np.full((len(here), len(cols)), NO_FIT)
+    for (i, j), (s, _) in best.items():
+        cost[i, j] = s
+    me = here.index(tid)
+    for i, j in _assign(cost):
+        if i == me and (i, j) in best:
+            return best[(i, j)][1]
+    return None

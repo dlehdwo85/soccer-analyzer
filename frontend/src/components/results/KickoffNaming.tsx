@@ -114,10 +114,27 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   /** 사람이 확인한 이름이 붙은 상자 */
   const isNamed = (x: Seen) => !!x.p.display_name && !x.guessed && !x.dup
 
+  // 건너뛴 조각: 사람들이 뭉쳐 있어 누가 누구인지 가릴 수 없는 조각. 확인할 조각 수에서 빼고 다시 데려오지 않는다.
+  // 이름은 아무것도 바꾸지 않는다(이름 없음·물음표 그대로). 이 브라우저에 기억해 두어 다시 열어도 남는다.
+  const skipKey = `kickoff-skip:${matchId}:${team}`
+  const [skipped, setSkipped] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    try {
+      const v = JSON.parse(window.localStorage.getItem(skipKey) ?? '[]')
+      setSkipped(new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))
+    } catch { setSkipped(new Set()) }
+  }, [skipKey])
+  const saveSkipped = (next: Set<string>) => {
+    setSkipped(next)
+    try { window.localStorage.setItem(skipKey, JSON.stringify(Array.from(next))) } catch { /* 저장 못 해도 이번 화면에서는 동작 */ }
+  }
+  /** 이 상자를 지금 확인해야 하는가 — 확인된 이름도 아니고 건너뛰지도 않았다 */
+  const needs = (x: Seen) => !isNamed(x) && !skipped.has(x.tid)
+
   /** 이 팀 선수가 화면에 보인 시간 중 이름 확인 / 추정(물음표) / 이름 없음 비율, 그리고 이름 없는 조각 목록(오래 보인 것부터).
    *  장면으로 세면 대부분의 장면에 이름 없는 상자가 하나쯤 있어 끝이 안 보인다 — 조각으로 세어 남은 개수를 보여 준다.
    *  3초도 안 보인 아주 짧은 조각은 빼고 센다 */
-  const { progress, todo, unnamedN, guessN } = useMemo(() => {
+  const { progress, todo, unnamedN, guessN, skippedN } = useMemo(() => {
     let named = 0, guessed = 0, none = 0
     const frames = new Map<string, number[]>()
     const guessFrames = new Map<string, number[]>()
@@ -140,16 +157,18 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       .sort((a, b) => b.secs - a.secs)
     // 확인할 조각 = 이름 없는 것(오래 보인 것부터) + 물음표(추정). 사람이 이름을 넣거나 '맞음'을 누를 때마다 하나씩 준다.
     // (이름 없는 조각만 세면, 이름을 확인할 때 같은 장면의 틀린 추정이 튕겨 나와 '이름 없음'이 되어 수가 줄지 않아 보였다)
-    const unn = list(frames, false), gs = list(guessFrames, true)
+    const everyUnn = list(frames, false), everyGs = list(guessFrames, true)
+    const unn = everyUnn.filter(x => !skipped.has(x.tid)), gs = everyGs.filter(x => !skipped.has(x.tid))
     const t = named + guessed + none
     return {
       progress: t ? { named: Math.round((100 * named) / t), guessed: Math.round((100 * guessed) / t), none: Math.round((100 * none) / t) } : null,
       todo: [...unn, ...gs],
       unnamedN: unn.length,
       guessN: gs.length,
+      skippedN: everyUnn.length + everyGs.length - unn.length - gs.length,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [byK, head])
+  }, [byK, head, skipped])
 
   /** from~to 사이에서 (점수가 가장 높은) 장면 — 주전 선수가 많이, 이름 없는 선수가 많이 보일수록 높다.
    *  이름 없는 장면을 찾을 때는 3초도 안 보인 아주 짧은 조각은 세지 않는다 */
@@ -306,7 +325,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   useEffect(() => {
     if (playing || k == null) return
     if (active && seen.some(x => x.tid === active)) return
-    const first = seen.find(x => !isNamed(x))
+    const first = seen.find(needs)
     if (first) pickBox(first.tid, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [k, playing])
@@ -314,7 +333,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   const advance = (doneTid: string) => {
     const i = seen.findIndex(x => x.tid === doneTid)
     const order = i < 0 ? seen : [...seen.slice(i + 1), ...seen.slice(0, i)]
-    const nx = order.find(x => x.tid !== doneTid && !isNamed(x))
+    const nx = order.find(x => x.tid !== doneTid && needs(x))
     if (nx) pickBox(nx.tid)
   }
   // 단축키는 이 칸이 화면에 보이고, 글자를 넣는 중이 아닐 때만 듣는다.
@@ -354,7 +373,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   }
   useEffect(() => {
     if (!wantNext || !overlay) return
-    if (!todo.length) { toast.message(`확인할 ${usName} 조각이 없습니다`); return }
+    if (!todo.length) { toast.message(skippedN ? `건너뛴 ${skippedN}개 말고는 확인할 ${usName} 조각이 없습니다` : `확인할 ${usName} 조각이 없습니다`); return }
     const secs = new Map(todo.map(x => [x.tid, x.secs]))
     const every = Math.max(1, Math.round(1 / overlay.step))
     const pickScene = (skip: Set<string>) => {
@@ -384,7 +403,32 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantNext])
   // 이 장면의 물음표(추정)를 한 번에 확정
-  const sceneGuesses = seen.filter(x => x.guessed && !!x.p.display_name)
+  const sceneGuesses = seen.filter(x => x.guessed && !!x.p.display_name && !skipped.has(x.tid))
+  /** 이 장면에서 아직 확인 안 된 사람들 */
+  const sceneOpen = seen.filter(needs)
+  /** 한 사람만 건너뛴다 — 이 장면의 다음 확인할 사람으로 */
+  const skipOne = (tid: string) => {
+    const next = new Set(skipped)
+    next.add(tid)
+    saveSkipped(next)
+    const i = seen.findIndex(x => x.tid === tid)
+    const order = i < 0 ? seen : [...seen.slice(i + 1), ...seen.slice(0, i)]
+    const nx = order.find(x => x.tid !== tid && !isNamed(x) && !next.has(x.tid))
+    if (nx) pickBox(nx.tid)
+  }
+  /** 이 장면의 확인 안 된 사람을 모두 건너뛰고 다음 장면으로 (이름 추정은 다시 돌리지 않아 바로 넘어간다) */
+  const skipScene = () => {
+    if (!sceneOpen.length) return
+    const next = new Set(skipped)
+    sceneOpen.forEach(x => next.add(x.tid))
+    saveSkipped(next)
+    toast.message(`이 장면의 ${sceneOpen.length}명을 건너뛰었습니다. 이름은 바꾸지 않았습니다`)
+    setWantNext(n => n + 1)
+  }
+  const unskipAll = () => {
+    saveSkipped(new Set())
+    toast.message('건너뛴 조각을 다시 확인할 목록에 넣었습니다')
+  }
   const [confirming, setConfirming] = useState(false)
   const confirmScene = async () => {
     setConfirming(true)
@@ -408,8 +452,16 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   // Enter: 물음표가 있으면 '전부 맞음 + 다음 장면', 없으면 '다음 장면'
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || !keyHere(e, true)) return
-      if (playing || k == null || learning || confirming || !todo.length) return
+      const skipKeyHit = e.code === 'KeyS' && keyHere(e)
+      if (!skipKeyHit && (e.key !== 'Enter' || !keyHere(e, true))) return
+      if (playing || k == null || learning || confirming) return
+      if (skipKeyHit) {
+        if (!sceneOpen.length) return
+        e.preventDefault()
+        skipScene()
+        return
+      }
+      if (!todo.length) return
       e.preventDefault()
       if (sceneGuesses.length > 0) void confirmAndNext()
       else void nextScene()
@@ -441,7 +493,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         <p className="font-semibold text-ink-100">경기 화면에서 {usName} 선수 이름 넣기</p>
         <p className="text-xs text-ink-400">
           <span className="text-ink-200">확인할 조각 <span className="num text-amber-300">{todo.length}</span>개 남음</span>
-          {' '}(이름 없음 <span className="num">{unnamedN}</span> · 물음표 <span className="num">{guessN}</span>) ·{' '}
+          {' '}(이름 없음 <span className="num">{unnamedN}</span> · 물음표 <span className="num">{guessN}</span>
+          {skippedN > 0 && <> · 건너뜀 <span className="num">{skippedN}</span></>}) ·{' '}
           보이는 {usName} 선수 <span className="num text-ink-200">{seen.length}</span>명 중 이름 <span className="num text-ink-200">{named}</span>명
           · 주전 중 이름 없는 선수 <span className="num text-ink-200">{unnamedMain}</span>명
         </p>
@@ -473,7 +526,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       <ol className="text-xs text-ink-400 list-decimal pl-4 space-y-0.5">
         <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 오른쪽 칸에서 명단의 이름을 누릅니다. 확인할 첫 사람이 미리 골라져 있고, 이름을 누르면 <b className="text-ink-200">다음 확인할 사람으로 저절로 넘어갑니다</b>(다른 사람을 고치려면 상자를 누르세요). 노란 테두리 이름이 가장 유력한 순서이고, 이름은 이 장면의 그 사람에게 붙습니다. <b className="text-ink-200">한 번 넣거나 확인한 장면의 이름은 잠겨서</b>, 다른 장면을 고쳐도 바뀌지 않습니다.</li>
         <li>화면의 물음표 이름이 모두 맞으면 <b className="text-ink-200">&lsquo;전부 맞음 · 다음 장면&rsquo;</b>을 한 번 누릅니다. 물음표를 확정하고, 넣은 이름으로 나머지를 다시 추정한 뒤, 확인할 사람이 가장 많은 장면으로 갑니다.</li>
-        <li>키보드로도 됩니다: <b className="text-ink-200">숫자 1 · 2 · 3</b>은 고른 사람의 노란 테두리 이름 첫째 · 둘째 · 셋째, <b className="text-ink-200">Enter</b>는 &lsquo;전부 맞음 · 다음 장면&rsquo;입니다.</li>
+        <li>사람들이 뭉쳐 있어 누가 누구인지 가릴 수 없으면 <b className="text-ink-200">&lsquo;이 장면 건너뛰기&rsquo;</b>(한 사람만이면 그 칸의 &lsquo;건너뛰기&rsquo;)를 누릅니다. 이름은 바꾸지 않고, 확인할 조각 수에서 빠져 다시 나오지 않습니다.</li>
+        <li>키보드로도 됩니다: <b className="text-ink-200">숫자 1 · 2 · 3</b>은 고른 사람의 노란 테두리 이름 첫째 · 둘째 · 셋째, <b className="text-ink-200">Enter</b>는 &lsquo;전부 맞음 · 다음 장면&rsquo;, <b className="text-ink-200">S</b>는 &lsquo;이 장면 건너뛰기&rsquo;입니다.</li>
       </ol>
       <p className="text-[11px] text-ink-500">
         이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;을 누르면 맞바뀝니다. 빨간 &lsquo;겹침&rsquo;은 한 장면에 같은 이름이 둘인 것이라, 맞는 쪽 칸에서 &lsquo;이 사람이 맞음&rsquo;을 누르세요(다른 쪽은 겹친 구간만 이름이 빠지고, 다른 장면의 이름은 그대로입니다).
@@ -495,7 +549,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           const on = active === x.tid
           const base = p.jersey_number != null && p.display_name ? `${p.jersey_number} ${p.display_name}`
             : p.display_name ?? (p.jersey_number != null ? `${p.jersey_number}번` : '?')
-          const label = x.guessed && p.display_name ? `${base}?` : x.dup ? `${base} 겹침` : base
+          const skip = skipped.has(x.tid) && !isNamed(x)
+          const label = skip ? `${base === '?' ? '' : `${base} `}건너뜀` : x.guessed && p.display_name ? `${base}?` : x.dup ? `${base} 겹침` : base
           return (
             <button key={x.tid} type="button" onClick={() => pickBox(x.tid)}
               aria-label={`${playerName(p)} 이름 넣기`}
@@ -508,7 +563,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
               <span className={cn('absolute inset-0 rounded-sm', on ? 'border-2 border-volt' : 'border')}
                 style={on ? undefined : { borderColor: color, boxShadow: '0 0 0 1px rgba(0,0,0,.55)' }} />
               <span className={cn('absolute left-1/2 -translate-x-1/2 bottom-full mb-0.5 whitespace-nowrap rounded px-1 text-[10px] leading-[14px] font-semibold',
-                x.dup ? 'bg-red-500 text-white' : isNamed(x) ? 'bg-black/70 text-white'
+                skip ? 'bg-black/60 text-ink-400' : x.dup ? 'bg-red-500 text-white' : isNamed(x) ? 'bg-black/70 text-white'
                   : x.guessed && p.display_name ? 'bg-black/70 text-amber-300 ring-1 ring-amber-300' : 'bg-amber-400 text-ink-950',
                 on && '!bg-volt !text-ink-950')}>
                 {label}
@@ -591,6 +646,18 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
             : '넣은 이름으로 나머지를 다시 추정한 뒤, 확인 안 된 조각이 가장 많이 보이는 장면으로 갑니다 (Enter)'}>
           <SkipForward className="w-4 h-4" />{learning && sceneGuesses.length === 0 ? '추정하는 중…' : todo.length ? `다음 장면 (확인할 조각 ${todo.length}개)` : '확인할 조각 없음'}
         </button>
+        {sceneOpen.length > 0 && !playing && (
+          <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={skipScene} disabled={k == null || learning || confirming}
+            title="뭉쳐 있어 누가 누구인지 가릴 수 없는 장면입니다. 이 장면의 확인 안 된 사람을 모두 건너뛰고 다음 장면으로 갑니다. 이름은 바꾸지 않습니다 (S)">
+            <SkipForward className="w-4 h-4" />이 장면 건너뛰기 ({sceneOpen.length}명)
+          </button>
+        )}
+        {skippedN > 0 && (
+          <button type="button" className="btn-ghost !px-2.5 !py-1.5 text-xs" onClick={unskipAll}
+            title="건너뛴 조각을 다시 확인할 목록에 넣습니다">
+            건너뛴 {skippedN}개 다시 보기
+          </button>
+        )}
         {suspects.length > 0 && (
           <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs !border-amber-400/60 !text-amber-300" onClick={nextSuspect}
             title="옷 색이 자기 팀보다 반대 팀에 가까운 조각을 하나씩 보여 줍니다. 팀이 잘못 잡혔으면 옮기세요">
@@ -617,6 +684,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
               lineup={lineup} ranked={ranks[x.tid]} takenHere={new Map(seen.filter(o => o.tid !== x.tid && isNamed(o)).map(o => [o.p.display_name!, o.tid]))}
               atS={k != null ? timeOf(k) : undefined} onOverlayChanged={reloadOverlay} onRetarget={setActive}
               onDone={advance} keyHere={keyHere}
+              onSkip={isNamed(x) ? undefined : skipped.has(x.tid) ? () => { const n = new Set(skipped); n.delete(x.tid); saveSkipped(n) } : () => skipOne(x.tid)}
+              skipped={skipped.has(x.tid) && !isNamed(x)}
               active={active === x.tid} onFocus={() => setActive(x.tid)}
               cardRef={el => { if (el) cards.current.set(x.tid, el); else cards.current.delete(x.tid) }}
               onSeekTime={seekTime} onAddName={onAddName} onChanged={onChanged} />
@@ -629,7 +698,10 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
 }
 
 function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lineup, ranked, takenHere, atS, onOverlayChanged, onRetarget,
-  onDone, keyHere, active, onFocus, cardRef, onSeekTime, onAddName, onChanged }: {
+  onDone, keyHere, onSkip, skipped, active, onFocus, cardRef, onSeekTime, onAddName, onChanged }: {
+  /** 누가 누구인지 가릴 수 없어 건너뛴다(또는 건너뛴 것을 되돌린다). 확인된 사람이면 없음 */
+  onSkip?: () => void
+  skipped?: boolean
   /** 이 사람의 이름을 넣었거나 확인했다 — 다음 확인할 사람으로 넘어간다 */
   onDone: (tid: string) => void
   /** 단축키를 들어도 되는 상황인지 */
@@ -832,6 +904,11 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
           <button type="button" className="btn-ghost !py-1 !px-2 text-xs" disabled={busy}
             title="심판·관중·벤치처럼 선수가 아니면 기록에서 뺍니다"
             onClick={() => call({ excluded: true }, () => '선수가 아니어서 뺐습니다')}>선수 아님</button>
+          {onSkip && (
+            <button type="button" className={cn('btn-ghost !py-1 !px-2 text-xs', skipped && '!text-amber-300')} disabled={busy}
+              title={skipped ? '건너뛴 것을 되돌려 다시 확인할 목록에 넣습니다' : '뭉쳐 있어 누구인지 가릴 수 없으면 건너뜁니다. 이름은 바꾸지 않습니다'}
+              onClick={e => { e.stopPropagation(); onSkip() }}>{skipped ? '건너뜀 · 되돌리기' : '건너뛰기'}</button>
+          )}
         </div>
       </div>
     </li>
