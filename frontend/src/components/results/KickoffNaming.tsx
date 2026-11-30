@@ -285,7 +285,8 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   // 이름 배우기(넣은 이름으로 나머지 조각의 이름을 물음표로 추정)는 '다음 장면'을 누를 때 자동으로 돈다
   const [learning, setLearning] = useState(false)
 
-  const pickBox = (id: string) => {
+  /** auto: 사람이 누른 것이 아니라 장면이 바뀌어 저절로 고른 것 — 좁은 화면에서 페이지를 끌어내리지 않는다 */
+  const pickBox = (id: string, auto = false) => {
     setActive(id)
     const go = (tries: number) => {
       const el = cards.current.get(id), ul = list.current
@@ -294,12 +295,38 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         // 넓은 화면: 오른쪽 목록 안에서만 움직여 고른 선수 칸을 목록 맨 위에 둔다(경기 화면은 그대로 보인다)
         const top = el.getBoundingClientRect().top - ul.getBoundingClientRect().top + ul.scrollTop - 4
         ul.scrollTo({ top, behavior: 'smooth' })
-      } else {
+      } else if (!auto) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       }
-      el.focus({ preventScroll: true })
+      if (!auto) el.focus({ preventScroll: true })
     }
     go(4)
+  }
+  // 장면에 오면 확인 안 된 첫 사람(왼쪽부터)을 미리 골라 둔다 — 상자를 누르지 않고 바로 이름을 누르면 된다
+  useEffect(() => {
+    if (playing || k == null) return
+    if (active && seen.some(x => x.tid === active)) return
+    const first = seen.find(x => !isNamed(x))
+    if (first) pickBox(first.tid, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [k, playing])
+  /** 한 사람의 이름을 넣거나 확인하면, 이 장면에서 아직 확인 안 된 다음 사람(오른쪽으로, 끝이면 처음부터)으로 넘어간다 */
+  const advance = (doneTid: string) => {
+    const i = seen.findIndex(x => x.tid === doneTid)
+    const order = i < 0 ? seen : [...seen.slice(i + 1), ...seen.slice(0, i)]
+    const nx = order.find(x => x.tid !== doneTid && !isNamed(x))
+    if (nx) pickBox(nx.tid)
+  }
+  // 단축키는 이 칸이 화면에 보이고, 글자를 넣는 중이 아닐 때만 듣는다.
+  // inside: 이 칸 밖의 단추에 초점이 있으면 듣지 않는다(Enter는 그 단추를 누르는 키라서)
+  const root = useRef<HTMLElement>(null)
+  const keyHere = (e: KeyboardEvent, inside = false) => {
+    const el = root.current, t = e.target as HTMLElement | null
+    if (!el || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return false
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return false
+    if (inside && t && t !== document.body && !el.contains(t)) return false
+    const r = el.getBoundingClientRect()
+    return r.bottom > 0 && r.top < window.innerHeight
   }
 
   const step = (sec: number) => {
@@ -366,12 +393,30 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
       await onChanged()
       toast.success(`이 장면의 물음표 ${r.confirmed.length}개를 확정했습니다`
         + (r.skipped.length ? ` (${r.skipped.length}개는 같은 이름의 확인된 조각과 한 장면에 겹쳐 건너뜀)` : ''))
+      return true
     } catch (e) {
       toast.error((e as Error).message)
+      return false
     } finally {
       setConfirming(false)
     }
   }
+  /** 이 장면의 물음표를 확정하고 바로 다음 장면으로 — 장면마다 두 번 누르던 것을 한 번으로 */
+  const confirmAndNext = async () => {
+    if (await confirmScene()) await nextScene()
+  }
+  // Enter: 물음표가 있으면 '전부 맞음 + 다음 장면', 없으면 '다음 장면'
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !keyHere(e, true)) return
+      if (playing || k == null || learning || confirming || !todo.length) return
+      e.preventDefault()
+      if (sceneGuesses.length > 0) void confirmAndNext()
+      else void nextScene()
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  })
   /** 서버가 알려 준 시각(겹침 오류 등)의 장면으로 */
   const seekTime = (t: number) => {
     if (!overlay) return
@@ -391,7 +436,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
   const unnamedMain = result.players.filter(p => p.team === us && !p.excluded && main.has(p.track_id) && !p.display_name).length
 
   return (
-    <section className="card p-3 sm:p-4 space-y-3" aria-label="경기 화면에서 선수 이름 넣기">
+    <section ref={root} className="card p-3 sm:p-4 space-y-3" aria-label="경기 화면에서 선수 이름 넣기">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <p className="font-semibold text-ink-100">경기 화면에서 {usName} 선수 이름 넣기</p>
         <p className="text-xs text-ink-400">
@@ -426,9 +471,9 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
         </div>
       ))}
       <ol className="text-xs text-ink-400 list-decimal pl-4 space-y-0.5">
-        <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 상자를 누르고 오른쪽 칸에서 명단의 이름을 누릅니다. 노란 테두리 이름이 가장 유력한 순서이고, 이름은 이 장면의 그 사람에게 붙습니다. <b className="text-ink-200">한 번 넣거나 확인한 장면의 이름은 잠겨서</b>, 다른 장면을 고쳐도 바뀌지 않습니다.</li>
-        <li>화면의 물음표 이름이 모두 맞으면 <b className="text-ink-200">&lsquo;이 장면 물음표 전부 맞음&rsquo;</b>을 한 번 누릅니다.</li>
-        <li><b className="text-ink-200">&lsquo;다음 장면&rsquo;</b>을 누르면 넣은 이름으로 나머지를 다시 추정하고, 확인할 사람이 가장 많은 장면으로 갑니다.</li>
+        <li><b className="text-ink-200">이 장면에서 틀리거나 비어 있는 사람만</b> 오른쪽 칸에서 명단의 이름을 누릅니다. 확인할 첫 사람이 미리 골라져 있고, 이름을 누르면 <b className="text-ink-200">다음 확인할 사람으로 저절로 넘어갑니다</b>(다른 사람을 고치려면 상자를 누르세요). 노란 테두리 이름이 가장 유력한 순서이고, 이름은 이 장면의 그 사람에게 붙습니다. <b className="text-ink-200">한 번 넣거나 확인한 장면의 이름은 잠겨서</b>, 다른 장면을 고쳐도 바뀌지 않습니다.</li>
+        <li>화면의 물음표 이름이 모두 맞으면 <b className="text-ink-200">&lsquo;전부 맞음 · 다음 장면&rsquo;</b>을 한 번 누릅니다. 물음표를 확정하고, 넣은 이름으로 나머지를 다시 추정한 뒤, 확인할 사람이 가장 많은 장면으로 갑니다.</li>
+        <li>키보드로도 됩니다: <b className="text-ink-200">숫자 1 · 2 · 3</b>은 고른 사람의 노란 테두리 이름 첫째 · 둘째 · 셋째, <b className="text-ink-200">Enter</b>는 &lsquo;전부 맞음 · 다음 장면&rsquo;입니다.</li>
       </ol>
       <p className="text-[11px] text-ink-500">
         이름이 서로 바뀌었으면 한쪽 칸에서 &lsquo;⇄ 이름&rsquo;을 누르면 맞바뀝니다. 빨간 &lsquo;겹침&rsquo;은 한 장면에 같은 이름이 둘인 것이라, 맞는 쪽 칸에서 &lsquo;이 사람이 맞음&rsquo;을 누르세요(다른 쪽은 겹친 구간만 이름이 빠지고, 다른 장면의 이름은 그대로입니다).
@@ -529,15 +574,22 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
           5초<ChevronRight className="w-4 h-4" />
         </button>
         {sceneGuesses.length > 0 && !playing && (
-          <button type="button" className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={confirmScene} disabled={confirming}
-            title="화면의 물음표 이름이 모두 맞는지 보고 누르면 한 번에 확정됩니다. 틀린 사람은 먼저 그 칸에서 다른 이름을 누르세요">
-            <Check className="w-4 h-4" />{confirming ? '확정하는 중…' : `이 장면 물음표 ${sceneGuesses.length}개 전부 맞음`}
+          <button type="button" className="btn-primary !px-2.5 !py-1.5 text-xs" onClick={confirmAndNext} disabled={confirming || learning}
+            title="화면의 물음표 이름이 모두 맞는지 보고 누르면 한 번에 확정하고 다음 장면으로 갑니다 (Enter). 틀린 사람은 먼저 그 칸에서 다른 이름을 누르세요">
+            <Check className="w-4 h-4" />{confirming ? '확정하는 중…' : learning ? '추정하는 중…' : `물음표 ${sceneGuesses.length}개 전부 맞음 · 다음 장면`}
+          </button>
+        )}
+        {sceneGuesses.length > 0 && !playing && (
+          <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs" onClick={confirmScene} disabled={confirming || learning}
+            title="물음표만 확정하고 이 장면에 그대로 있습니다">
+            <Check className="w-4 h-4" />전부 맞음만
           </button>
         )}
         <button type="button" className={cn('!px-2.5 !py-1.5 text-xs', sceneGuesses.length > 0 ? 'btn-secondary' : 'btn-primary')}
-          onClick={nextScene} disabled={k == null || !todo.length || learning}
-          title="넣은 이름으로 나머지를 다시 추정한 뒤, 확인 안 된 조각이 가장 많이 보이는 장면으로 갑니다">
-          <SkipForward className="w-4 h-4" />{learning ? '추정하는 중…' : todo.length ? `다음 장면 (확인할 조각 ${todo.length}개)` : '확인할 조각 없음'}
+          onClick={nextScene} disabled={k == null || !todo.length || learning || confirming}
+          title={sceneGuesses.length > 0 ? '물음표를 확정하지 않고 다음 장면으로 갑니다'
+            : '넣은 이름으로 나머지를 다시 추정한 뒤, 확인 안 된 조각이 가장 많이 보이는 장면으로 갑니다 (Enter)'}>
+          <SkipForward className="w-4 h-4" />{learning && sceneGuesses.length === 0 ? '추정하는 중…' : todo.length ? `다음 장면 (확인할 조각 ${todo.length}개)` : '확인할 조각 없음'}
         </button>
         {suspects.length > 0 && (
           <button type="button" className="btn-secondary !px-2.5 !py-1.5 text-xs !border-amber-400/60 !text-amber-300" onClick={nextSuspect}
@@ -564,6 +616,7 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
               video={video} frameTick={frameTick} W={W} H={H} roster={rosters[x.p.team]}
               lineup={lineup} ranked={ranks[x.tid]} takenHere={new Map(seen.filter(o => o.tid !== x.tid && isNamed(o)).map(o => [o.p.display_name!, o.tid]))}
               atS={k != null ? timeOf(k) : undefined} onOverlayChanged={reloadOverlay} onRetarget={setActive}
+              onDone={advance} keyHere={keyHere}
               active={active === x.tid} onFocus={() => setActive(x.tid)}
               cardRef={el => { if (el) cards.current.set(x.tid, el); else cards.current.delete(x.tid) }}
               onSeekTime={seekTime} onAddName={onAddName} onChanged={onChanged} />
@@ -576,7 +629,11 @@ export default function KickoffNaming({ matchId, result, src, rosters, team, lin
 }
 
 function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lineup, ranked, takenHere, atS, onOverlayChanged, onRetarget,
-  active, onFocus, cardRef, onSeekTime, onAddName, onChanged }: {
+  onDone, keyHere, active, onFocus, cardRef, onSeekTime, onAddName, onChanged }: {
+  /** 이 사람의 이름을 넣었거나 확인했다 — 다음 확인할 사람으로 넘어간다 */
+  onDone: (tid: string) => void
+  /** 단축키를 들어도 되는 상황인지 */
+  keyHere: (e: KeyboardEvent, inside?: boolean) => boolean
   matchId: number; result: MatchResult; s: Seen; span?: [number, number]
   video: RefObject<HTMLVideoElement>; frameTick: number; W: number; H: number
   roster?: RosterEntry[]; lineup: string[]; ranked?: string[]; takenHere: Map<string, string>; active: boolean; onFocus: () => void
@@ -624,6 +681,7 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
       const r = await api.updatePlayer(matchId, tid, body.display_name && atS != null ? { ...body, at_s: atS } : body)
       await Promise.all([r.overlay_changed ? onOverlayChanged() : Promise.resolve(), onChanged()])
       if (r.track_id && r.track_id !== tid) onRetarget(r.track_id)
+      onDone(tid)
       toast.success(r.cut?.length
         ? `${body.display_name}(으)로 정했습니다. 같은 장면 다른 자리의 ${body.display_name} 상자는 겹친 구간만 이름을 뺐습니다 (다른 장면의 이름은 그대로)`
         : ok(r.merged_into))
@@ -655,6 +713,7 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
       await Promise.all([r.overlay_changed ? onOverlayChanged() : Promise.resolve(), onChanged()])
       const a = r.a ?? tid, b = r.b ?? otherTid
       if (a !== tid) onRetarget(a)
+      onDone(tid)
       toast.success(`${n}와(과) 이름을 맞바꿨습니다 (이 장면의 구간만)`, {
         duration: 12000,
         action: {
@@ -668,6 +727,20 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
       setBusy(false)
     }
   }
+  // 고른 사람의 유력한 이름을 숫자 1·2·3으로 넣는다
+  useEffect(() => {
+    if (!active) return
+    const h = (e: KeyboardEvent) => {
+      const m = /^(?:Digit|Numpad)([1-3])$/.exec(e.code)
+      if (!m || busy || !keyHere(e)) return
+      const n = likely[Number(m[1]) - 1]
+      if (!n) return
+      e.preventDefault()
+      void pick(n)
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  })
   const saveTyped = async () => {
     const n = name.trim()
     if (!n) return
@@ -733,6 +806,7 @@ function NameRow({ matchId, result, s, span, video, frameTick, W, H, roster, lin
                     : other ? 'border-dashed border-ink-600 text-ink-400 hover:border-amber-300 hover:text-amber-300'
                       : likely.includes(n) ? 'border-amber-300/80 bg-amber-300/10 text-amber-100 font-semibold hover:border-volt hover:text-volt'
                         : 'border-ink-700 text-ink-200 hover:border-volt hover:text-volt')}>
+                {active && likely.includes(n) && <span className="num mr-1 text-[10px] opacity-70">{likely.indexOf(n) + 1}</span>}
                 {other && '⇄ '}{n}
               </button>
             )
