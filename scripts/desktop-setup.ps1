@@ -131,9 +131,11 @@ if ($Stage -contains 'env') {
     if ($py.Count -gt 1) { & $py[0] $py[1] -m venv $venv } else { & $py[0] -m venv $venv }
     if ($LASTEXITCODE -ne 0) { throw "가상환경을 만들지 못했습니다" }
   }
+  # 노트북에서 실제로 돌던 환경을 버전까지 그대로 옮긴다(--no-deps): 목록이 전체 패키지라 의존성을 다시 계산할 필요가 없고,
+  # 다시 계산하면 runpod 등의 요구 버전 충돌로 설치가 멈춘다
   Say "파이썬 패키지를 설치합니다 (몇 분 걸립니다)"
   & $vpy -m pip install --upgrade pip --quiet
-  & $vpy -m pip install -r (Join-Path $Repo 'scripts\desktop-requirements.txt') --extra-index-url https://download.pytorch.org/whl/cpu
+  & $vpy -m pip install -r (Join-Path $Repo 'scripts\desktop-requirements.txt') --no-deps --extra-index-url https://download.pytorch.org/whl/cpu
   if ($LASTEXITCODE -ne 0) { throw "파이썬 패키지 설치 실패" }
   Say "프런트 패키지를 설치합니다"
   Push-Location (Join-Path $Repo 'frontend')
