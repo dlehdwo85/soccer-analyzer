@@ -424,8 +424,11 @@ export function drawFrame(cv: HTMLCanvasElement, v: HTMLVideoElement, dpr: numbe
       const kind = p.ballDet[a < 0.5 ? i : j]
       const detected = kind === 1
       ctx.beginPath()
-      ctx.arc(x, y, 4.5, 0, Math.PI * 2)
-      if (detected) {
+      // 긴 공백의 대략 위치(2)는 그리지 않는다: 카메라가 휙 도는 순간 등에 빈 잔디를 가리켜, 공이 엉뚱한 데로 튀는 것처럼 보였다
+      if (kind !== 2) ctx.arc(x, y, 4.5, 0, Math.PI * 2)
+      if (kind === 2) {
+        // 표시 없음
+      } else if (detected) {
         ctx.fillStyle = '#ffffff'
         ctx.fill()
         ctx.lineWidth = 1.5

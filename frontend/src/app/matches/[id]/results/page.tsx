@@ -285,7 +285,7 @@ export default function ResultsPage() {
       {meta.source === 'video' && meta.ball_detected_pct != null && (
         <details className="note mb-2 group">
           <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-            분석 신뢰도 · 공 위치 파악 <span className="num text-ink-100">{meta.ball_detected_pct.toFixed(0)}%</span>
+            분석 신뢰도 · 공 위치 파악 <span className="num text-ink-100">{(meta.ball_events_pct ?? meta.ball_detected_pct).toFixed(0)}%</span>
             {meta.ball_direct_pct != null && (
               <> · 직접 검출 <span className="num text-ink-100">{meta.ball_direct_pct.toFixed(0)}%</span></>
             )}
@@ -304,7 +304,7 @@ export default function ResultsPage() {
             <ul className="text-ink-500 mt-1 space-y-0.5">
               <li>· 직접 검출 <span className="num text-ink-300">{meta.ball_direct_pct.toFixed(0)}%</span> — 모델이 공을 찾은 장면</li>
               <li>· 짧은 공백 이음 <span className="num text-ink-300">{Math.max(0, meta.ball_events_pct - meta.ball_direct_pct).toFixed(0)}%</span> — 앞뒤로 이은 위치, 패스·슈팅 판정에 씁니다</li>
-              <li>· 긴 공백 대략 위치 <span className="num text-ink-300">{Math.max(0, meta.ball_detected_pct - meta.ball_events_pct).toFixed(0)}%</span> — 영상에 흐린 점선으로만 보이고 기록 계산에는 쓰지 않습니다</li>
+              <li>· 긴 공백 대략 위치 <span className="num text-ink-300">{Math.max(0, meta.ball_detected_pct - meta.ball_events_pct).toFixed(0)}%</span> — 위 비율에 넣지 않고, 영상에도 표시하지 않으며, 기록 계산에도 쓰지 않습니다</li>
             </ul>
           )}
           {meta.possession_basis === 'touches' && (
