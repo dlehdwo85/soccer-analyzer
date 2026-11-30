@@ -70,8 +70,22 @@ export function prepare(ov: Overlay): Prepared {
   balls.forEach((b, i) => {
     ballK[i] = b[0]; ballXY[i * 2] = b[1]; ballXY[i * 2 + 1] = b[2]; ballDet[i] = b[3] ? 1 : rough.has(b[0]) ? 2 : 0
   })
+  // 직접 검출 사이가 0.5초를 넘는 공백의 이음 점도 숨긴다(2): 영상을 직접 검수해 보니 이런 공백에서는
+  // 공이 아직 차는 선수 발밑이거나 이미 도착했거나 떠 있어서, 직선으로 이은 자리가 절반쯤 빈 잔디였다
+  const maxGap = Math.round(HIDE_GAP_S / ov.step)
+  for (let i = 0; i < balls.length;) {
+    if (ballDet[i] === 1) { i++; continue }
+    let j = i
+    while (j < balls.length && ballDet[j] !== 1) j++
+    const from = i > 0 ? ballK[i - 1] : -Infinity, to = j < balls.length ? ballK[j] : Infinity
+    if (to - from - 1 > maxGap) for (let n = i; n < j; n++) ballDet[n] = 2
+    i = j
+  }
   return { w: ov.w, h: ov.h, start: ov.start_s, step: ov.step, tracks, ballK, ballXY, ballDet }
 }
+
+/** 직접 검출 사이가 이보다 길면 이은 공 표시를 그리지 않는다 */
+const HIDE_GAP_S = 0.5
 
 /**
  * 화면에 그릴 공 궤적 정리 (분석 엔진의 ball.drop_excursions와 같은 규칙 + 배경 물체 제거).
@@ -889,7 +903,7 @@ function Review({ matchId, result, players, src, initialFollow }: Props & { src:
               <span className="w-2 h-2 rounded-sm" style={{ background: c }} aria-hidden />{l}
             </span>
           ))}
-          <span className="ml-auto">흰 점은 공, 점선 원은 공이 안 보여 앞뒤로 이어 붙인 위치</span>
+          <span className="ml-auto">흰 점은 공, 점선 원은 공을 잠깐(0.5초 이하) 놓쳐 앞뒤로 이어 붙인 위치 · 더 길게 놓치면 표시하지 않음</span>
         </div>
       </div>
 

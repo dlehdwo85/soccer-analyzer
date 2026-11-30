@@ -303,7 +303,7 @@ export default function ResultsPage() {
           {meta.ball_events_pct != null && meta.ball_direct_pct != null && (
             <ul className="text-ink-500 mt-1 space-y-0.5">
               <li>· 직접 검출 <span className="num text-ink-300">{meta.ball_direct_pct.toFixed(0)}%</span> — 모델이 공을 찾은 장면</li>
-              <li>· 짧은 공백 이음 <span className="num text-ink-300">{Math.max(0, meta.ball_events_pct - meta.ball_direct_pct).toFixed(0)}%</span> — 앞뒤로 이은 위치, 패스·슈팅 판정에 씁니다</li>
+              <li>· 짧은 공백 이음 <span className="num text-ink-300">{Math.max(0, meta.ball_events_pct - meta.ball_direct_pct).toFixed(0)}%</span> — 앞뒤로 이은 위치, 패스·슈팅 판정에 씁니다. 영상에는 0.5초 이하 공백만 표시합니다</li>
               <li>· 긴 공백 대략 위치 <span className="num text-ink-300">{Math.max(0, meta.ball_detected_pct - meta.ball_events_pct).toFixed(0)}%</span> — 위 비율에 넣지 않고, 영상에도 표시하지 않으며, 기록 계산에도 쓰지 않습니다</li>
             </ul>
           )}
