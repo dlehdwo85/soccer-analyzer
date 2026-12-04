@@ -346,8 +346,8 @@ function drawBox(ctx: CanvasRenderingContext2D, it: Placed, c: DrawCfg, area: Ar
   ctx.lineWidth = lw
   ctx.strokeStyle = color
   ctx.strokeRect(it.x1, it.y1, w, h)
-  if (withLabel && it.head && team) {
-    const text = c.labels.get(it.head.track_id) ?? it.head.track_id
+  const text = it.head ? c.labels.get(it.head.track_id) : undefined
+  if (withLabel && it.head && team && text) {
     const tw = textW(ctx, text) + PAD * 2
     const x = clamp(it.x1, area.l, area.r - tw)
     let y = it.y1 - TAG_H - 2
@@ -628,7 +628,8 @@ export function namesCfg(result: MatchResult, prep: Prepared | null, follow = ''
   }
   return {
     prep, headOf,
-    labels: new Map(result.players.map(p => [p.track_id, shortLabel(p)])),
+    // 이름이 없는 선수(P153 같은 번호)는 이름표 없이 상자만 — 번호표가 장면을 가려서 검수가 어렵다
+    labels: new Map(result.players.filter(p => p.display_name || p.jersey_number != null).map(p => [p.track_id, shortLabel(p)])),
     names: new Map(result.players.map(p => [p.track_id, playerName(p)])),
     color,
     halo: {
