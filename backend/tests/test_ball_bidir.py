@@ -1,8 +1,8 @@
 """공 양방향 추적과 긴 공백 대략 위치(오버레이 표시 2) 확인."""
 import numpy as np
 
-from app.vision.ball import (drop_weak_at_feet, interpolate_gaps, select_ball_positions, select_ball_positions_bidir,
-                             soften_out_of_play)
+from app.vision.ball import (drop_weak_at_feet, interpolate_gaps, merge_bidir, select_ball_positions,
+                             select_ball_positions_bidir, soften_out_of_play)
 from app.vision.pipeline import build_overlay
 
 W = 1920.0
@@ -64,3 +64,47 @@ def test_overlay_marks_long_gap_estimate_as_rough():
     flags = {row[0]: row[3] for row in ov["ball"]}
     assert flags[0] == 1 and flags[5] == 1
     assert all(flags[k] == 2 for k in range(1, 5))
+
+
+def test_merge_does_not_alternate_between_two_balls():
+    """앞·뒤 추적이 서로 다른 공을 따라가면, 빈 장면을 뒤쪽 점으로 무조건 채우지 않는다 (한 장면씩 두 공 사이를 튀던 문제)."""
+    times = [i / 15 for i in range(10)]
+    A, B = (500.0, 400.0), (1500.0, 300.0)
+    fwd = [A, None, A, None, A, None, None, None, A, A]
+    rev = [B, B, B, B, B, (505.0, 401.0), (510.0, 402.0), B, B, B]
+    out = merge_bidir(fwd, rev, times, W)
+    assert all(p is None or abs(p[0] - 500) < 20 for p in out)
+    assert out[6] == (510.0, 402.0)          # 앞쪽 공과 이어지는 뒤쪽 점은 받는다
+
+
+def test_reacquire_prefers_ball_near_last_position_and_players():
+    """공을 놓쳤다 다시 찾을 때, 더 또렷한 벤치 옆 여분 공보다 마지막 위치 근처·선수 곁의 공을 고른다."""
+    times = [i / 15 for i in range(60)]
+    game = lambda i: (800.0 + 3 * i, 500.0)
+    spare = (1850.0, 900.0, 0.9)
+    cands, feet = [], []
+    for i in range(60):
+        c = [spare]
+        if i < 10 or i >= 40:
+            c.append((*game(i), 0.5))           # 20~40장면(약 2초) 동안 경기 공을 놓친다
+        cands.append(c)
+        feet.append([(game(i)[0] - 20, game(i)[1] + 5), (300.0, 300.0)])
+    sel = select_ball_positions(cands, times, W, min_conf_new=0.25, memory_s=1.5, feet_per_frame=feet)
+    assert all(p is None or p[0] < 1500 for p in sel)
+    assert sel[45] is not None and abs(sel[45][0] - game(45)[0]) < 1
+    old = select_ball_positions(cands, times, W, min_conf_new=0.25, memory_s=1.5)
+    assert any(p is not None and p[0] > 1800 for p in old)        # 예전 규칙은 여분 공으로 건너뛰었다
+
+
+def test_leaves_lone_still_ball_for_ball_near_players():
+    """혼자 멈춰 있는 공을 따라가는 중에 선수 곁에 강한 후보가 보이면 그쪽으로 옮긴다."""
+    times = [i / 15 for i in range(90)]
+    spare = (1800.0, 950.0, 0.6)
+    cands, feet = [], []
+    for i in range(90):
+        c = [spare] if i < 20 else [spare, (700.0 + 4 * i, 450.0, 0.5)]
+        cands.append(c)
+        feet.append([(700.0 + 4 * i - 15, 455.0)])
+    sel = select_ball_positions(cands, times, W, min_conf_new=0.25, memory_s=1.5, feet_per_frame=feet)
+    assert sel[5] is not None and sel[5][0] == 1800.0        # 처음엔 그것밖에 없다
+    assert sel[-1] is not None and sel[-1][0] < 1200          # 2초 넘게 혼자 멈춰 있자 선수 곁의 공으로 옮겼다
