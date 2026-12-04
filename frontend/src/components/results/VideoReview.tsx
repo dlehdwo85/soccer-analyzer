@@ -148,6 +148,33 @@ export function cleanBall(balls: Overlay['ball'], ov: Overlay): Overlay['ball'] 
     }
     if (!found) break
   }
+
+  // 3) 순간이동으로 붙은 두 갈래 중 짧은 쪽(0.7초 이하) 지우기 (엔진 ball.drop_short_hops와 같은 규칙).
+  //    공은 하나인데 흰 물체(물병·콘·흰 축구화)를 잠깐 공으로 잡으면 표시가 그쪽으로 건너갔다가 다른 자리로 넘어간다
+  const W = ov.w || 1920
+  const gapK = 0.5 / ov.step, shortK = 0.7 / ov.step
+  for (let pass = 0; pass < 3; pass++) {
+    const D = balls.filter(p => p[3] && !bad.has(p[0]))
+    if (!D.length) break
+    const segs: Overlay['ball'][] = [[D[0]]]
+    const hopBefore: boolean[] = [false]
+    for (let i = 1; i < D.length; i++) {
+      const a = D[i - 1], b = D[i]
+      const dk = b[0] - a[0], d = dist(a, b), dt = dk * ov.step
+      const hop = dk > 0 && dk <= gapK && d > 0.08 * W && d / dt > 0.8 * W
+      if (!hop && dk <= gapK && d <= 0.6 * W * dt + 0.03 * W) segs[segs.length - 1].push(b)
+      else { segs.push([b]); hopBefore.push(hop) }
+    }
+    const len = segs.map(s => s[s.length - 1][0] - s[0][0])
+    let changed = false
+    segs.forEach((s, i) => {
+      const nb: number[] = []
+      if (hopBefore[i]) nb.push(len[i - 1])
+      if (i + 1 < segs.length && hopBefore[i + 1]) nb.push(len[i + 1])
+      if (nb.length && len[i] <= shortK && len[i] < Math.max(...nb)) { s.forEach(p => bad.add(p[0])); changed = true }
+    })
+    if (!changed) break
+  }
   if (!bad.size) return balls
 
   // 지운 직접 검출 옆의 추정 점을 걷어 낸다: 추정 점은 양옆 직접 검출이 모두 살아 있을 때만 남긴다

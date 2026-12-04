@@ -108,3 +108,18 @@ def test_leaves_lone_still_ball_for_ball_near_players():
     sel = select_ball_positions(cands, times, W, min_conf_new=0.25, memory_s=1.5, feet_per_frame=feet)
     assert sel[5] is not None and sel[5][0] == 1800.0        # 처음엔 그것밖에 없다
     assert sel[-1] is not None and sel[-1][0] < 1200          # 2초 넘게 혼자 멈춰 있자 선수 곁의 공으로 옮겼다
+
+
+def test_drop_short_hops_removes_short_branch_between_jumps():
+    from app.vision.ball import drop_short_hops
+    times = [i / 6 for i in range(30)]
+    W = 1920.0
+    pos = [(500.0 + 5 * i, 600.0) for i in range(30)]
+    # 0.3초(3 장면) 동안 멀리 떨어진 흰 물체로 건너갔다가, 원래 공과 다른 자리로 이어짐
+    for i in (12, 13, 14):
+        pos[i] = (1500.0, 300.0)
+    for i in range(15, 30):
+        pos[i] = (520.0 + 5 * i, 610.0)
+    out = drop_short_hops(pos, times, W)
+    assert all(out[i] is None for i in (12, 13, 14))
+    assert sum(p is not None for p in out) == 27
