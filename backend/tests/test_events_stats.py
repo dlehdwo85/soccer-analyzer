@@ -419,3 +419,33 @@ def test_bogus_pass_speed_and_id_switch():
     assert bogus_pass(100.0, 100.3, 2.0, (50.0, 100.2), (100.3, 160.0), True)
     # 받는 선수가 원래부터 있던 번호면 진짜 패스
     assert not bogus_pass(100.0, 100.5, 6.0, (50.0, 140.0), (20.0, 160.0), True)
+
+
+def test_keeper_catch_of_weak_ball_from_box_is_saved_shot():
+    """박스 안에서 약하게 굴러온 공을 상대 골키퍼가 골문 앞에서 잡으면 유효 슈팅(선방). 골키퍼를 모르면 가로채인 패스."""
+    def make(start, keeper):
+        def players(t):
+            return [("H9", "home", *start), ("H2", "home", 30.0, 30.0), ("A1", "away", *keeper),
+                    ("A5", "away", 60.0, 30.0)]
+
+        def ball(t):
+            if t < 1.0:
+                return (start[0] + 0.5, start[1])
+            return _lerp((start[0] + 0.5, start[1]), (keeper[0] - 0.4, keeper[1]), min(1.0, (t - 1.0) / 1.5))
+        return players, ball
+
+    cfg = EventConfig(keepers=frozenset({"A1"}))
+    ev, _, _ = detect_events(_frames(5, 5, *make((93.0, 38.0), (102.0, 35.0))), cfg)     # 약 6 m/s — 속도 기준 미달
+    shots = [e for e in ev if e.kind == "shot"]
+    assert len(shots) == 1 and shots[0].success is True
+    assert (shots[0].player, shots[0].target, shots[0].detail["saved"]) == ("H9", "A1", True)
+    assert not [e for e in ev if e.kind == "pass"]
+
+    ev, _, _ = detect_events(_frames(5, 5, *make((93.0, 38.0), (102.0, 35.0))), EventConfig())
+    assert not [e for e in ev if e.kind == "shot"]
+    assert [e.detail["reason"] for e in ev if e.kind == "pass"] == ["intercepted"]
+
+    # 박스 밖 먼 곳에서 온 공, 옆에서 올린 공은 골키퍼가 잡아도 슛이 아니다
+    for start in ((70.0, 34.0), (96.0, 8.0)):
+        ev, _, _ = detect_events(_frames(5, 5, *make(start, (102.0, 35.0))), cfg)
+        assert not [e for e in ev if e.kind == "shot" and e.detail.get("saved")]
