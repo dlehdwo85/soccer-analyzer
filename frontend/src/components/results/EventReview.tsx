@@ -55,7 +55,8 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
 
   const list = useMemo(() => result.events.filter(e => {
     if (team !== 'all' && e.team !== team) return false
-    if (who && e.player !== who && e.target !== who) return false
+    // 패스 실패 검수에서는 그 선수가 찬 패스만 (가로챈 상대 패스는 빼서 버튼이 엉뚱한 줄에 붙지 않게)
+    if (who && e.player !== who && (filter === 'fail' || e.target !== who)) return false
     if (filter === 'all') return true
     if (filter === 'edited') return e.edited || e.manual
     if (filter === 'fail') return e.kind === 'pass' && !e.success
