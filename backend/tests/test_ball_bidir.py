@@ -123,3 +123,18 @@ def test_drop_short_hops_removes_short_branch_between_jumps():
     out = drop_short_hops(pos, times, W)
     assert all(out[i] is None for i in (12, 13, 14))
     assert sum(p is not None for p in out) == 27
+
+
+def test_drop_lone_points_removes_single_far_detection_inside_long_gap():
+    from app.vision.ball import drop_lone_points
+    times = [i / 15 for i in range(60)]
+    W = 1920.0
+    pos = [None] * 60
+    for i in range(0, 10):
+        pos[i] = (1000.0 + 2 * i, 200.0)
+    pos[30] = (600.0, 340.0)            # 놓친 사이 다른 선수 발밑 한 장면
+    for i in range(45, 60):
+        pos[i] = (1010.0 + 2 * i, 205.0)
+    out = drop_lone_points(pos, times, W)
+    assert out[30] is None
+    assert sum(p is not None for p in out) == 25

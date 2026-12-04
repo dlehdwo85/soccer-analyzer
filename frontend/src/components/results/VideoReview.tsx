@@ -175,6 +175,27 @@ export function cleanBall(balls: Overlay['ball'], ov: Overlay): Overlay['ball'] 
     })
     if (!changed) break
   }
+
+  // 4) 공을 한동안 놓친 사이에 한두 장면만 엉뚱한 곳(다른 선수 발밑)을 잡은 외딴 점 지우기 (엔진 ball.drop_lone_points).
+  //    앞뒤 직접 검출은 서로 가까운데(3초 이내) 이 점만 화면 폭 15% 넘게 떨어져 있으면 공이 아니다 (바모스전 2쿼터 0:22·6:09)
+  for (let pass = 0; pass < 3; pass++) {
+    const D = balls.filter(p => p[3] && !bad.has(p[0]))
+    if (D.length < 3) break
+    const segs: Overlay['ball'][] = [[D[0]]]
+    for (let i = 1; i < D.length; i++) {
+      const a = D[i - 1], b = D[i], dk = b[0] - a[0]
+      if (dk <= gapK && dist(a, b) <= 0.6 * W * dk * ov.step + 0.03 * W) segs[segs.length - 1].push(b)
+      else segs.push([b])
+    }
+    let changed = false
+    for (let i = 1; i < segs.length - 1; i++) {
+      const s = segs[i], a = segs[i - 1][segs[i - 1].length - 1], z = segs[i + 1][0]
+      if (s[s.length - 1][0] - s[0][0] > 0.1 / ov.step || z[0] - a[0] > 3 / ov.step) continue
+      const far = Math.min(dist(a, s[0]), dist(s[s.length - 1], z))
+      if (far > 0.15 * W && dist(a, z) < 0.5 * far) { s.forEach(p => bad.add(p[0])); changed = true }
+    }
+    if (!changed) break
+  }
   if (!bad.size) return balls
 
   // 지운 직접 검출 옆의 추정 점을 걷어 낸다: 추정 점은 양옆 직접 검출이 모두 살아 있을 때만 남긴다
