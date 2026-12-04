@@ -36,7 +36,8 @@ interface Props {
   matchId: number
   result: MatchResult
   players: Map<string, PlayerRow>
-  onSeek?: (t: number, label?: string) => void
+  /** team: 그 팀 선수 상자만 보이게 (검수 중인 팀) */
+  onSeek?: (t: number, label?: string, team?: Team) => void
   getVideoTime?: () => number | null
   onChanged: () => Promise<void>
 }
@@ -112,7 +113,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
             <span className="absolute top-0 bottom-0 w-px bg-ink-500" style={{ left: `${(result.meta.halftime_rel_s / dur) * 100}%` }} title="후반 시작" />
           )}
           {list.map(e => (
-            <button key={e.id} onClick={() => onSeek?.(e.t, eventLabel(e))} title={`${fmtClock(e.t)} ${eventLabel(e)}`}
+            <button key={e.id} onClick={() => onSeek?.(e.t, eventLabel(e), e.team)} title={`${fmtClock(e.t)} ${eventLabel(e)}`}
               className="absolute top-1.5 bottom-1.5 w-[3px] -ml-px rounded-sm"
               style={{ left: `${(e.t / dur) * 100}%`, background: teamInfo(result.match, e.team).color }} />
           ))}
@@ -154,7 +155,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
           return (
             <div key={e.id} className={cn(quick && 'pb-2.5')}>
             <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
-              <button onClick={() => onSeek?.(e.t, eventLabel(e))} disabled={!onSeek}
+              <button onClick={() => onSeek?.(e.t, eventLabel(e), e.team)} disabled={!onSeek}
                 className="flex items-center gap-3 flex-1 min-w-0 text-left disabled:cursor-default">
                 <span className="num text-xs text-ink-500 w-12 shrink-0">{fmtClock(e.t)}</span>
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />

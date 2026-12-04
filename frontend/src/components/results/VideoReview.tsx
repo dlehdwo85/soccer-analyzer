@@ -301,6 +301,8 @@ export interface DrawCfg {
   /** 이벤트 시각 0초의 영상 위치(초) */
   evStart: number
   showBoxes: boolean
+  /** 검수 중인 팀 선수만 상자를 그린다 (상대 상자는 숨김) */
+  onlyTeam?: Team
   showBall: boolean
   showEvents: boolean
   follow: string
@@ -459,6 +461,7 @@ export function drawFrame(cv: HTMLCanvasElement, v: HTMLVideoElement, dpr: numbe
     if (c.showBoxes) {
       for (const it of placed) {
         const live = !!it.head && !it.head.excluded
+        if (c.onlyTeam && it.head?.team !== c.onlyTeam) continue
         if (follow && it.head?.track_id === follow) continue  // 따라가는 선수는 맨 위에 굵게
         if (!live) {
           // 제외했거나 명단에 없는 트랙은 아주 흐리게, 이름 없이
@@ -618,7 +621,7 @@ export function shortLabel(p: PlayerRow): string {
 }
 
 /** 선수 박스·이름표만 그리는 설정 (하이라이트 플레이어용). follow 선수는 굵게 강조 */
-export function namesCfg(result: MatchResult, prep: Prepared | null, follow = '', showBoxes = true, followTag?: string): DrawCfg {
+export function namesCfg(result: MatchResult, prep: Prepared | null, follow = '', showBoxes = true, followTag?: string, onlyTeam?: Team): DrawCfg {
   const { match } = result
   const color = { home: teamInfo(match, 'home').color, away: teamInfo(match, 'away').color }
   const headOf = new Map<string, PlayerRow>()
@@ -638,7 +641,7 @@ export function namesCfg(result: MatchResult, prep: Prepared | null, follow = ''
     },
     ink: { home: inkOn(color.home), away: inkOn(color.away) },
     events: [], times: new Float64Array(0), evStart: 0,
-    showBoxes, showBall: false, showEvents: false, follow, followTag,
+    showBoxes, showBall: false, showEvents: false, follow, followTag, onlyTeam,
   }
 }
 

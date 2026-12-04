@@ -123,7 +123,7 @@ export default function ResultsPage() {
 
   const { match, meta } = result
   const videoSrc = meta.source === 'video' ? api.videoSrc(match) : null
-  const seek = videoSrc ? (t: number, label?: string) => dock.current?.seek(t, label) : undefined
+  const seek = videoSrc ? (t: number, label?: string, team?: Team) => dock.current?.seek(t, label, undefined, team) : undefined
   const home = teamInfo(match, 'home'), away = teamInfo(match, 'away')
   const sel = selected ? players.get(selected) ?? null : null
   const ts = result.team_stats

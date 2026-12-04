@@ -2,17 +2,17 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Maximize2, Minimize2, Pause, Play, RotateCcw, SkipBack, SkipForward, Tag, X } from 'lucide-react'
 import { api } from '@/lib/api'
-import { MatchResult, Overlay } from '@/lib/types'
+import { MatchResult, Overlay, Team } from '@/lib/types'
 import { fmtClock, playerName, teamInfo } from '@/lib/utils'
 import { drawFrame, namesCfg, prepare } from './VideoReview'
 
 /** player: 이 장면의 주인공 (영상 위에 이름과 굵은 테두리로 표시) */
 /** pre/post: 기준 시각 앞뒤로 보여 줄 길이(초). 기본은 앞 3초·뒤 4초 */
-export interface Clip { t: number; label: string; player?: string; pre?: number; post?: number }
+export interface Clip { t: number; label: string; player?: string; pre?: number; post?: number; team?: Team }
 
 export interface VideoDockHandle {
   /** 분석 기준 시각(초)으로 이동 — 3초 앞부터 재생 */
-  seek: (t: number, label?: string, player?: string) => void
+  seek: (t: number, label?: string, player?: string, team?: Team) => void
   /** 장면 여러 개를 이어서 재생 (하이라이트) */
   playClips: (clips: Clip[]) => void
   /** 지금 영상 위치를 분석 기준 시각으로 (영상이 열려 있지 않으면 null) */
@@ -115,14 +115,14 @@ const VideoDock = forwardRef<VideoDockHandle, { src: string; offset?: number; ma
   }, [go, offset])
 
   useImperativeHandle(ref, () => ({
-    seek: (t, label, player) => {
+    seek: (t, label, player, team) => {
       setMini(false)
       queue.current = []
       setEnded(false)
       setQInfo(null)
       clipEnd.current = null
       setOpen(true)
-      setClip({ t, label: label ?? '장면', player })
+      setClip({ t, label: label ?? '장면', player, team })
       go(t)
     },
     playClips: clips => {
@@ -152,8 +152,8 @@ const VideoDock = forwardRef<VideoDockHandle, { src: string; offset?: number; ma
   const action = star && clip ? clip.label.replace(`${playerName(star)} · `, '').replace(playerName(star), '').trim() : ''
   // 장면 주인공 이름은 고정 자막이 아니라 그 선수 머리 위에 붙어 다닌다
   const cfg = useMemo(() => (result && prep ? namesCfg(result, prep, star?.track_id ?? '', showNames,
-    star ? `${playerName(star)}${action ? ` · ${action}` : ''}` : undefined) : null),
-    [result, prep, star, action, showNames])
+    star ? `${playerName(star)}${action ? ` · ${action}` : ''}` : undefined, clip?.team) : null),
+    [result, prep, star, action, showNames, clip?.team])
   useEffect(() => {
     const v = video.current, cv = canvas.current
     if (!open || !v || !cv) return
