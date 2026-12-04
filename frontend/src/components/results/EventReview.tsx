@@ -163,8 +163,8 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                   <span className={eventTone(e)}>{eventLabel(e)}</span>
                   {e.target && (e.kind !== 'shot' || e.detail.outcome === 'blocked') && (
                     <span className="text-ink-400">
-                      {e.kind === 'pass' ? (e.success ? ' → ' : ' · 차단 ') : e.kind === 'recovery' ? ' ← ' : ' · 블록 '}
-                      {playerName(players.get(e.target))}
+                      {e.kind === 'pass' ? (e.success ? ' → ' : ' · 가로챈 선수 ') : e.kind === 'recovery' ? ' ← ' : ' · 블록 '}
+                      {who_(players.get(e.target), result)}
                     </span>
                   )}
                   {e.kind === 'shot' && e.detail.xg != null && <span className="text-xs text-ink-500"> · xG {e.detail.xg.toFixed(2)}</span>}
@@ -223,6 +223,13 @@ function QuickPassReview({ e, result, roster, busy, onSuccess, onConfirm, onNotP
       <button className="btn-ghost !py-1 !px-2.5 text-xs" disabled={busy} onClick={onNotPass}>패스 아님</button>
     </div>
   )
+}
+
+/** 이름이 없는 선수는 P번호 대신 '팀 이름 선수'로 */
+function who_(p: PlayerRow | undefined, result: MatchResult): string {
+  if (!p) return '알 수 없음'
+  if (p.display_name || p.jersey_number != null) return playerName(p)
+  return `${teamInfo(result.match, p.team).name} 선수`
 }
 
 function PlayerSelect({ result, roster, value, onChange, placeholder, className, only }: {
