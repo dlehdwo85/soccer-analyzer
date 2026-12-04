@@ -997,3 +997,37 @@ def test_team_color_suspects(client):
     db.commit(); db.close()
     items = client.get(f"{url}/players/team-suspects").json()["items"]
     assert [x["track_id"] for x in items] == [away[0]] and items[0]["looks_like"] == "home"
+
+
+def test_failed_pass_quick_review_buttons(client, analyzed):
+    """이벤트 검수 '패스 실패'의 빠른 버튼 세 개(성공 / 실패 맞음 / 패스 아님)가 보내는 요청 그대로."""
+    url = f"/api/matches/{analyzed}"
+    res = client.get(f"{url}/result").json()
+    fails = [e for e in res["events"] if e["kind"] == "pass" and not e["success"] and e["id"] >= 0 and not e["edited"]]
+    assert len(fails) >= 3
+    pid = lambda r, tid: next(p for p in r["players"] if p["track_id"] == tid)["stats"]
+    a, b, c = fails[:3]
+
+    # 성공: 받은 같은 팀 선수와 함께 completed
+    mate = next(p["track_id"] for p in res["players"] if p["team"] == a["team"] and p["track_id"] != a["player"] and not p["excluded"])
+    before = pid(res, a["player"])
+    assert client.patch(f"{url}/events/{a['id']}", json={"target": mate, "result": "completed"}).status_code == 200
+    r1 = client.get(f"{url}/result").json()
+    e = next(x for x in r1["events"] if x["id"] == a["id"])
+    assert e["success"] is True and e["edited"] and e["target"] == mate
+    after = pid(r1, a["player"])
+    assert after["passes_completed"] == before["passes_completed"] + 1 and after["passes_attempted"] == before["passes_attempted"]
+
+    # 실패 맞음: 빈 수정 → 확인 표시만, 결과는 그대로
+    assert client.patch(f"{url}/events/{b['id']}", json={}).status_code == 200
+    r2 = client.get(f"{url}/result").json()
+    e = next(x for x in r2["events"] if x["id"] == b["id"])
+    assert e["edited"] and e["success"] is False and e["target"] == b["target"]
+
+    # 패스 아님: 지우면 시도에서 빠진다
+    before = pid(r2, c["player"])
+    assert client.patch(f"{url}/events/{c['id']}", json={"deleted": True}).status_code == 200
+    r3 = client.get(f"{url}/result").json()
+    assert all(x["id"] != c["id"] for x in r3["events"])
+    assert pid(r3, c["player"])["passes_attempted"] == before["passes_attempted"] - 1
+    client.post(f"{url}/events/reset")
