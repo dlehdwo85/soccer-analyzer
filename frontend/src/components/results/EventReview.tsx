@@ -1,6 +1,6 @@
 'use client'
 import { useMemo, useState } from 'react'
-import { Clock, Pencil, Play, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { Check, Clock, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { EventKind, EventResult, MatchEvent, MatchResult, PlayerRow, Team } from '@/lib/types'
@@ -124,6 +124,14 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
       </div>
 
       <div className="max-h-[620px] overflow-y-auto divide-y divide-ink-800">
+        {filter === 'fail' && list.length > 0 && (
+          <div className="px-4 py-3 bg-ink-900 text-xs text-ink-400 leading-relaxed">
+            자동 분석은 공이 도착한 순간 가장 가까운 선수를 &lsquo;받은 선수&rsquo;로 정해서, 우리 선수와 상대가 함께 달려든 장면을 실패로 세기도 합니다.
+            줄을 눌러 장면을 보고 <b className="text-ink-200">성공</b>·<b className="text-ink-200">실패 맞음</b>·<b className="text-ink-200">패스 아님</b> 중 하나를 누르세요.
+            확인한 기록은 다시 분석해도 바뀌지 않습니다.
+            <span className="num ml-1 text-ink-300">확인 {list.filter(e => e.edited || e.manual).length} / {list.length}</span>
+          </div>
+        )}
         {list.length === 0 && <p className="text-sm text-ink-500 text-center py-12">조건에 맞는 이벤트가 없습니다</p>}
         {list.map(e => {
           const t = teamInfo(result.match, e.team)
@@ -141,8 +149,10 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
               </div>
             )
           }
+          const quick = filter === 'fail' && e.kind === 'pass' && !e.success && e.id >= 0
           return (
-            <div key={e.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
+            <div key={e.id} className={cn(quick && 'pb-2.5')}>
+            <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
               <button onClick={() => onSeek?.(e.t, eventLabel(e))} disabled={!onSeek}
                 className="flex items-center gap-3 flex-1 min-w-0 text-left disabled:cursor-default">
                 <span className="num text-xs text-ink-500 w-12 shrink-0">{fmtClock(e.t)}</span>
@@ -171,10 +181,46 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                 </button>
               )}
             </div>
+            {quick && (
+              <QuickPassReview e={e} result={result} roster={roster} busy={busy}
+                onSuccess={tgt => run(() => api.updateEvent(matchId, e.id, { target: tgt, result: 'completed' }), '성공으로 고쳤습니다')}
+                onConfirm={() => run(() => api.updateEvent(matchId, e.id, {}), '실패로 확인했습니다')}
+                onNotPass={() => run(() => api.updateEvent(matchId, e.id, { deleted: true }), '패스 기록에서 뺐습니다')} />
+            )}
+            </div>
           )
         })}
       </div>
     </section>
+  )
+}
+
+/** 패스가 끝난 뒤 4초 안에 공을 잡은 같은 팀 선수 (성공으로 고칠 때 받은 선수 기본값) */
+function suggestReceiver(e: MatchEvent, result: MatchResult): string {
+  const end = e.t_end ?? e.t
+  const p = result.possessions.find(q => q[0] >= end - 0.05 && q[0] <= end + 4 && q[2] === e.team && q[3] !== e.player)
+  return p ? p[3] : ''
+}
+
+function QuickPassReview({ e, result, roster, busy, onSuccess, onConfirm, onNotPass }: {
+  e: MatchEvent; result: MatchResult; roster: PlayerRow[]; busy: boolean
+  onSuccess: (target: string) => void; onConfirm: () => void; onNotPass: () => void
+}) {
+  const [tgt, setTgt] = useState(() => suggestReceiver(e, result))
+  const reviewed = e.edited || e.manual
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pl-[4.25rem] pr-4">
+      <PlayerSelect className="!w-auto max-w-[180px]" result={result} roster={roster.filter(p => p.track_id !== e.player)}
+        value={tgt} onChange={setTgt} placeholder="받은 우리 선수" only={e.team} />
+      <button className="btn-primary !py-1 !px-2.5 text-xs" disabled={busy}
+        onClick={() => tgt ? onSuccess(tgt) : toast.error('공을 받은 우리 선수를 고르세요')}>
+        <Check className="w-3.5 h-3.5" />성공
+      </button>
+      <button className={cn('btn-secondary !py-1 !px-2.5 text-xs', reviewed && 'opacity-60')} disabled={busy || reviewed} onClick={onConfirm}>
+        <X className="w-3.5 h-3.5" />{reviewed ? '확인함' : '실패 맞음'}
+      </button>
+      <button className="btn-ghost !py-1 !px-2.5 text-xs" disabled={busy} onClick={onNotPass}>패스 아님</button>
+    </div>
   )
 }
 
