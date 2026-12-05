@@ -471,5 +471,119 @@ def export_csv(match: Match, view: Dict) -> str:
     return "﻿" + buf.getvalue()  # Excel 한글 깨짐 방지 BOM
 
 
+def _event_text(e: Dict) -> str:
+    d = e.get("detail") or {}
+    if e["kind"] == "pass":
+        kind = "크로스" if d.get("cross") else "패스"
+        if e.get("success"):
+            return f"{kind} 성공"
+        return f"{kind} 실패 · " + {"out": "아웃", "intercepted": "차단"}.get(d.get("reason"), "기타")
+    if e["kind"] == "shot":
+        if d.get("goal"):
+            return "골"
+        return {"on_target": "유효 슈팅", "blocked": "슈팅 · 블록"}.get(d.get("outcome"), "슈팅 · 빗나감")
+    return {"recovery": "볼 탈취", "set_piece": "세트피스"}.get(e["kind"], e["kind"])
+
+
+def _clock_text(t: float) -> str:
+    return f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+def export_rows(match: Match, view: Dict) -> Tuple[List[List], List[List]]:
+    """엑셀 두 시트의 내용: 선수 기록, 이벤트 목록 (첫 줄은 제목)."""
+    players = [[c[0] for c in CSV_COLUMNS]]
+    names = {}
+    for p in view["players"]:
+        team = match.home_team_name if p["team"] == "home" else match.away_team_name
+        names[p["track_id"]] = p["display_name"] or f"{team} 선수"
+        if p["excluded"] or p["minor"]:
+            continue
+        players.append([fn(p, p["stats"], match) for _, fn in CSV_COLUMNS])
+    events = [["시간", "초", "팀", "종류", "결과", "선수", "받은(가로챈) 선수", "거리(m)", "직접 고침"]]
+    for e in sorted(view.get("events") or [], key=lambda x: x["t"]):
+        if e["kind"] not in ("pass", "shot", "recovery"):
+            continue
+        d = e.get("detail") or {}
+        events.append([_clock_text(e["t"]), round(e["t"], 1),
+                       match.home_team_name if e["team"] == "home" else match.away_team_name,
+                       {"pass": "패스", "shot": "슈팅", "recovery": "볼 탈취"}[e["kind"]], _event_text(e),
+                       names.get(e.get("player"), ""), names.get(e.get("target"), "") if e.get("target") else "",
+                       d.get("length_m", ""), "예" if e.get("edited") or e.get("manual") else ""])
+    return players, events
+
+
+def _xlsx_sheet(rows: List[List]) -> str:
+    from xml.sax.saxutils import escape
+
+    def col(i: int) -> str:
+        s = ""
+        i += 1
+        while i:
+            i, r = divmod(i - 1, 26)
+            s = chr(65 + r) + s
+        return s
+
+    out = []
+    for r, row in enumerate(rows, 1):
+        cells = []
+        for c, v in enumerate(row):
+            ref = f"{col(c)}{r}"
+            style = ' s="1"' if r == 1 else ""
+            if isinstance(v, bool) or v is None or v == "":
+                if v == "" or v is None:
+                    continue
+                v = str(v)
+            if isinstance(v, (int, float)):
+                cells.append(f'<c r="{ref}"{style}><v>{v}</v></c>')
+            else:
+                cells.append(f'<c r="{ref}"{style} t="inlineStr"><is><t xml:space="preserve">{escape(str(v))}</t></is></c>')
+        out.append(f'<row r="{r}">{"".join(cells)}</row>')
+    widths = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{max(8, min(28, 2 + max(len(str(r[i])) * 1.8 for r in rows if i < len(r))))}" customWidth="1"/>'
+                     for i in range(len(rows[0])))
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            f'<cols>{widths}</cols><sheetData>{"".join(out)}</sheetData></worksheet>')
+
+
+def export_xlsx(match: Match, view: Dict) -> bytes:
+    """선수 기록·이벤트 목록 두 시트짜리 엑셀 파일 (추가 라이브러리 없이 직접 만든다)."""
+    import zipfile
+    sheets = list(zip(("선수 기록", "이벤트 목록"), export_rows(match, view)))
+    ns = "http://schemas.openxmlformats.org/"
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        + "".join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                  for i in range(1, len(sheets) + 1)) + "</Types>",
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets>'
+        + "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"/>' for i, (n, _) in enumerate(sheets, 1)) + "</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<Relationships xmlns="{ns}package/2006/relationships">'
+        + "".join(f'<Relationship Id="rId{i}" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>'
+                  for i in range(1, len(sheets) + 1))
+        + f'<Relationship Id="rId{len(sheets) + 1}" Type="{ns}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        "xl/styles.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<styleSheet xmlns="{ns}spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font>'
+        '<font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs>'
+        '<cellXfs count="2"><xf fontId="0"/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>',
+    }
+    for i, (_, rows) in enumerate(sheets, 1):
+        files[f"xl/worksheets/sheet{i}.xml"] = _xlsx_sheet(rows)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
 def empty_player_stats() -> Dict:
     return finalize(empty_stats())

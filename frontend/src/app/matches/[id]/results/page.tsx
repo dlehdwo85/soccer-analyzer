@@ -167,8 +167,8 @@ export default function ResultsPage() {
         <button type="button" className="btn-secondary !py-1.5" onClick={shareMatch}>
           <Share2 className="w-4 h-4" /><span className="hidden sm:inline">공유</span>
         </button>
-        <a href={api.exportCsvUrl(matchId, period)} className="btn-secondary !py-1.5" download>
-          <Download className="w-4 h-4" /><span className="hidden sm:inline">CSV</span>
+        <a href={api.exportXlsxUrl(matchId, period)} className="btn-secondary !py-1.5" download title="선수 기록과 이벤트 목록을 엑셀 파일로 받기">
+          <Download className="w-4 h-4" /><span>엑셀</span>
         </a>
       </div>
 

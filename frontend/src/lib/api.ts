@@ -125,6 +125,8 @@ export const api = {
     if (!res.ok) throw new Error(`영상 검수 데이터를 불러오지 못했습니다 (${res.status})`)
     return res.json()
   },
+  exportXlsxUrl: (id: number, period?: 1 | 2 | null) =>
+    `${API_BASE}/api/matches/${id}/export.xlsx${period ? `?period=${period}` : ''}`,
   exportCsvUrl: (id: number, period?: 1 | 2 | null) =>
     `${API_BASE}/api/matches/${id}/export.csv${period ? `?period=${period}` : ''}`,
   thumbnailUrl: (id: number, trackId: string) =>

@@ -17,7 +17,7 @@ from app.schemas import (AIMatchSummaryOut, AIReportOut, AnalyzeRequest, Calibra
                          MatchUpdate, MergeRequest, PlayerUpdate, StatusOut, VideoUrlBody)
 from app.services import ai_match_service, ai_report_service, analysis_service
 from app.services.ai_report_service import build_player_context, context_basis
-from app.services.result_service import (CURRENT_VERSION, build_view, export_csv, head_player, overlay_gzip_bytes,
+from app.services.result_service import (CURRENT_VERSION, build_view, export_csv, export_xlsx, head_player, overlay_gzip_bytes,
                                          thumbnail_for)
 
 logger = logging.getLogger(__name__)
@@ -395,6 +395,19 @@ def export_players_csv(match_id: int, period: Optional[int] = Query(default=None
     data = export_csv(m, build_view(db, m, include_events=False, period=period))
     return Response(data, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="match_{match_id}_players.csv"'})
+
+
+@router.get("/{match_id}/export.xlsx")
+def export_players_xlsx(match_id: int, period: Optional[int] = Query(default=None, ge=1, le=2),
+                        db: Session = Depends(get_db)):
+    """선수 기록 + 이벤트 목록 엑셀 파일."""
+    from urllib.parse import quote
+    m = _get(db, match_id)
+    _require_result(m)
+    data = export_xlsx(m, build_view(db, m, include_events=True, period=period))
+    name = quote(f"{m.title or '경기'} 선수기록.xlsx")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"match_{match_id}_players.xlsx\"; filename*=UTF-8''{name}"})
 
 
 # ── 트랙(선수) 편집 ─────────────────────────────────────────────────────────
