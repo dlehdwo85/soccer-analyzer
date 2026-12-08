@@ -7,9 +7,10 @@ import { EventKind, EventResult, MatchEvent, MatchResult, PlayerRow, Team } from
 import { cn, eventLabel, eventTone, fmtClock, KIND_LABEL, parseClock, playerName, teamInfo } from '@/lib/utils'
 import Badge from '@/components/ui/Badge'
 
-type Filter = EventKind | 'fail' | 'all' | 'edited'
+type Filter = EventKind | 'fail' | 'all' | 'edited' | 'todo'
 
 const FILTERS: { key: Filter; label: string }[] = [
+  { key: 'todo', label: '검수 전' },
   { key: 'all', label: '전체' },
   { key: 'shot', label: '슈팅' },
   { key: 'pass', label: '패스' },
@@ -25,6 +26,10 @@ const RESULTS: Record<EventKind, { value: EventResult; label: string }[]> = {
   recovery: [],
   set_piece: [],
 }
+
+/** 사람이 아직 확인하지 않은 패스·슈팅·볼 탈취 (자막 기준 골은 고칠 수 없어 뺀다) */
+const needsReview = (e: MatchEvent) =>
+  e.id >= 0 && !e.edited && !e.manual && (e.kind === 'pass' || e.kind === 'shot' || e.kind === 'recovery')
 
 function currentResult(e: MatchEvent): EventResult | undefined {
   if (e.kind === 'pass') return e.detail.reason === 'out' ? 'out' : e.success ? 'completed' : 'intercepted'
@@ -43,7 +48,7 @@ interface Props {
 }
 
 export default function EventReview({ matchId, result, players, onSeek, getVideoTime, onChanged }: Props) {
-  const [filter, setFilter] = useState<Filter>('shot')
+  const [filter, setFilter] = useState<Filter>(() => result.events.some(needsReview) ? 'todo' : 'shot')
   const [team, setTeam] = useState<Team | 'all'>('all')
   const [who, setWho] = useState('')
   const [editing, setEditing] = useState<number | null>(null)
@@ -60,6 +65,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
     if (who && e.player !== who && (filter === 'fail' || e.target !== who)) return false
     if (filter === 'all') return true
     if (filter === 'edited') return e.edited || e.manual
+    if (filter === 'todo') return needsReview(e)
     if (filter === 'fail') return e.kind === 'pass' && !e.success
     return e.kind === filter
   }), [result.events, filter, team, who])
@@ -79,6 +85,15 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
       setBusy(false)
     }
   }
+
+  /** 검수 전 목록에서 한 줄을 처리하면 다음 줄 장면을 바로 튼다 */
+  const reviewAndNext = async (e: MatchEvent, body: Parameters<typeof api.updateEvent>[2], ok: string) => {
+    const i = list.findIndex(x => x.id === e.id)
+    const next = list.slice(i + 1).find(x => x.id !== e.id) ?? list.slice(0, i).find(x => x.id !== e.id)
+    if (await run(() => api.updateEvent(matchId, e.id, body), ok) && next) onSeek?.(next.t, eventLabel(next), next.team)
+  }
+  const todoAll = result.events.filter(needsReview).length
+  const reviewable = result.events.filter(e => e.id >= 0 && (e.kind === 'pass' || e.kind === 'shot' || e.kind === 'recovery')).length
 
   return (
     <section className="card overflow-hidden">
@@ -134,7 +149,16 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
             <span className="num ml-1 text-ink-300">확인 {list.filter(e => e.edited || e.manual).length} / {list.length}</span>
           </div>
         )}
-        {list.length === 0 && <p className="text-sm text-ink-500 text-center py-12">조건에 맞는 이벤트가 없습니다</p>}
+        {filter === 'todo' && (
+          <div className="px-4 py-3 bg-ink-900 text-xs text-ink-400 leading-relaxed">
+            사람이 아직 확인하지 않은 패스·슈팅·볼 탈취입니다. 줄을 눌러 장면을 보고
+            {' '}<b className="text-ink-200">맞음</b>(그대로 확정), <b className="text-ink-200">고치기</b>(선수·결과 바꾸기),
+            {' '}<b className="text-ink-200">기록 아님</b>(지우기) 중 하나를 누르세요. 누르면 다음 장면이 바로 재생됩니다.
+            위에서 선수를 고르면 그 선수가 차거나 받은 기록만 봅니다. 확인한 기록은 다시 분석해도 바뀌지 않습니다.
+            <span className="block mt-1 num text-ink-300">경기 전체 검수 {reviewable - todoAll} / {reviewable} · 이 목록 남은 것 {list.length}개</span>
+          </div>
+        )}
+        {list.length === 0 && <p className="text-sm text-ink-500 text-center py-12">{filter === 'todo' ? '검수할 기록이 없습니다 — 모두 확인했습니다' : '조건에 맞는 이벤트가 없습니다'}</p>}
         {list.map(e => {
           const t = teamInfo(result.match, e.team)
           if (editing === e.id) {
@@ -151,9 +175,10 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
               </div>
             )
           }
-          const quick = filter === 'fail' && e.kind === 'pass' && !e.success && e.id >= 0
+          const quick = (filter === 'fail' || filter === 'todo') && e.kind === 'pass' && !e.success && e.id >= 0
+          const quickTodo = filter === 'todo' && !quick
           return (
-            <div key={e.id} className={cn(quick && 'pb-2.5')}>
+            <div key={e.id} className={cn((quick || quickTodo) && 'pb-2.5')}>
             <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
               <button onClick={() => onSeek?.(e.t, eventLabel(e), e.team)} disabled={!onSeek}
                 className="flex items-center gap-3 flex-1 min-w-0 text-left disabled:cursor-default">
@@ -183,11 +208,32 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                 </button>
               )}
             </div>
-            {quick && (
+            {quick && (filter === 'todo' ? (
+              <QuickPassReview e={e} result={result} roster={roster} busy={busy}
+                onSuccess={tgt => reviewAndNext(e, { target: tgt, result: 'completed' }, '성공으로 고쳤습니다')}
+                onConfirm={() => reviewAndNext(e, {}, '실패로 확인했습니다')}
+                onNotPass={() => reviewAndNext(e, { deleted: true }, '패스 기록에서 뺐습니다')} />
+            ) : (
               <QuickPassReview e={e} result={result} roster={roster} busy={busy}
                 onSuccess={tgt => run(() => api.updateEvent(matchId, e.id, { target: tgt, result: 'completed' }), '성공으로 고쳤습니다')}
                 onConfirm={() => run(() => api.updateEvent(matchId, e.id, {}), '실패로 확인했습니다')}
                 onNotPass={() => run(() => api.updateEvent(matchId, e.id, { deleted: true }), '패스 기록에서 뺐습니다')} />
+            ))}
+            {quickTodo && (
+              <div className="flex flex-wrap items-center gap-1.5 pl-[4.25rem] pr-4">
+                <button className="btn-primary !py-1 !px-2.5 text-xs" disabled={busy}
+                  onClick={() => reviewAndNext(e, {}, '맞음으로 확인했습니다')}>
+                  <Check className="w-3.5 h-3.5" />맞음
+                </button>
+                <button className="btn-secondary !py-1 !px-2.5 text-xs" disabled={busy}
+                  onClick={() => { setEditing(e.id); setAdding(false) }}>
+                  <Pencil className="w-3.5 h-3.5" />고치기
+                </button>
+                <button className="btn-ghost !py-1 !px-2.5 text-xs" disabled={busy}
+                  onClick={() => reviewAndNext(e, { deleted: true }, '기록에서 뺐습니다')}>
+                  <Trash2 className="w-3.5 h-3.5" />기록 아님
+                </button>
+              </div>
             )}
             </div>
           )
