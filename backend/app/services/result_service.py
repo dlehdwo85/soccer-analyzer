@@ -491,14 +491,25 @@ def _clock_text(t: float) -> str:
 
 def export_rows(match: Match, view: Dict) -> Tuple[List[List], List[List]]:
     """엑셀 두 시트의 내용: 선수 기록, 이벤트 목록 (첫 줄은 제목)."""
-    players = [[c[0] for c in CSV_COLUMNS]]
+    # 선수마다 찬·받은 패스·슈팅·볼 탈취 중 사람이 확인하거나 고친 수
+    review: Dict[str, List[int]] = {}
+    for e in view.get("events") or []:
+        if e["kind"] not in ("pass", "shot", "recovery"):
+            continue
+        for tid in {e.get("player"), e.get("target")} - {None}:
+            c = review.setdefault(tid, [0, 0])
+            c[1] += 1
+            if e.get("edited") or e.get("manual"):
+                c[0] += 1
+    players = [[c[0] for c in CSV_COLUMNS] + ["검수한 기록", "전체 기록"]]
     names = {}
     for p in view["players"]:
         team = match.home_team_name if p["team"] == "home" else match.away_team_name
         names[p["track_id"]] = p["display_name"] or f"{team} 선수"
         if p["excluded"] or p["minor"]:
             continue
-        players.append([fn(p, p["stats"], match) for _, fn in CSV_COLUMNS])
+        done, total = review.get(p["track_id"], [0, 0])
+        players.append([fn(p, p["stats"], match) for _, fn in CSV_COLUMNS] + [done, total])
     events = [["시간", "초", "팀", "종류", "결과", "선수", "받은(가로챈) 선수", "거리(m)", "직접 고침"]]
     for e in sorted(view.get("events") or [], key=lambda x: x["t"]):
         if e["kind"] not in ("pass", "shot", "recovery"):

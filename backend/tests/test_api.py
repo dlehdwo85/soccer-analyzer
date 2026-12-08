@@ -143,6 +143,7 @@ def test_names_csv_and_profiles(client, analyzed):
     z = _zip.ZipFile(_io.BytesIO(xl.content))
     assert "손흥민" in z.read("xl/worksheets/sheet1.xml").decode("utf-8")
     assert "시간" in z.read("xl/worksheets/sheet2.xml").decode("utf-8")
+    assert "검수한 기록" in z.read("xl/worksheets/sheet1.xml").decode("utf-8")
     profs = client.get("/api/players").json()
     me = next(x for x in profs if x["name"] == "손흥민")
     assert me["match_count"] == 1 and me["jersey_number"] == 7

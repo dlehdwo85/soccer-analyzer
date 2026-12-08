@@ -365,7 +365,7 @@ export default function ResultsPage() {
         </div>
       )}
       {tab === 'review' && <VideoReview matchId={matchId} result={result} players={players} src={videoSrc} initialFollow={reviewFollow} />}
-      {tab === 'players' && <PlayerTable matchId={matchId} match={match} players={result.players} onSelect={p => setSelected(p.track_id)} />}
+      {tab === 'players' && <PlayerTable matchId={matchId} match={match} players={result.players} events={result.events} onSelect={p => setSelected(p.track_id)} />}
       {tab === 'highlights' && (
         <Highlights result={result} players={players} canPlay={!!videoSrc} onPlay={clips => dock.current?.playClips(clips)}
           onExport={(clips, title) => setReel({ clips, title })} />

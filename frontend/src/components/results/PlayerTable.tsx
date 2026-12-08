@@ -1,7 +1,7 @@
 'use client'
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
-import { Match, PlayerRow, PlayerStats, Team } from '@/lib/types'
+import { Match, MatchEvent, PlayerRow, PlayerStats, Team } from '@/lib/types'
 import { cn, isGk, playerName, teamInfo } from '@/lib/utils'
 import PlayerAvatar from './PlayerAvatar'
 
@@ -55,10 +55,40 @@ interface Props {
   matchId: number
   match: Match
   players: PlayerRow[]
+  /** 있으면 선수마다 사람이 검수한 기록 수를 보여 준다 */
+  events?: MatchEvent[]
   onSelect: (p: PlayerRow) => void
 }
 
-export default function PlayerTable({ matchId, match, players, onSelect }: Props) {
+/** 선수가 찬·받은(가로챈) 패스·슈팅·볼 탈취 중 사람이 확인하거나 고친 것의 수 */
+function reviewCounts(events: MatchEvent[] | undefined) {
+  const m = new Map<string, { done: number; all: number }>()
+  for (const e of events ?? []) {
+    if (e.kind !== 'pass' && e.kind !== 'shot' && e.kind !== 'recovery') continue
+    for (const id of new Set([e.player, e.target].filter((x): x is string => !!x))) {
+      const c = m.get(id) ?? { done: 0, all: 0 }
+      c.all++
+      if (e.edited || e.manual) c.done++
+      m.set(id, c)
+    }
+  }
+  return m
+}
+
+function ReviewTag({ c }: { c?: { done: number; all: number } }) {
+  if (!c || c.all === 0) return null
+  const full = c.done === c.all
+  return (
+    <span className={cn('ml-1 whitespace-nowrap', full ? 'text-emerald-400' : 'text-amber-400/90')}
+      title={full ? '이 선수의 패스·슈팅·볼 탈취 기록을 모두 사람이 확인했습니다'
+        : `이 선수의 패스·슈팅·볼 탈취 기록 ${c.all}개 중 ${c.done}개만 사람이 확인했습니다. 나머지는 자동 분석이라 틀릴 수 있습니다 (이벤트 검수에서 확인)`}>
+      · {full ? '검수 완료' : `검수 ${c.done}/${c.all}`}
+    </span>
+  )
+}
+
+export default function PlayerTable({ matchId, match, players, events, onSelect }: Props) {
+  const review = useMemo(() => reviewCounts(events), [events])
   const [team, setTeam] = useState<Team | 'all'>('all')
   // 기본은 팀마다 가장 오래 뛴 11명만. 나머지 짧은 조각은 켜야 보인다
   const [showRest, setShowRest] = useState(false)
@@ -137,6 +167,7 @@ export default function PlayerTable({ matchId, match, players, onSelect }: Props
                       <span className="block font-medium text-ink-100 truncate">{playerName(p)}</span>
                       <span className="block text-xs text-ink-500 truncate">
                         {teamInfo(match, p.team).name}{isGk(p) && ' · GK'} · 출전 <span className="num">{p.stats.minutes_tracked.toFixed(0)}</span>분
+                        {events && <ReviewTag c={review.get(p.track_id)} />}
                       </span>
                     </span>
                     <span className="text-right shrink-0">
@@ -191,8 +222,9 @@ export default function PlayerTable({ matchId, match, players, onSelect }: Props
                     <PlayerAvatar matchId={matchId} player={p} match={match} size={28} />
                     <div className="min-w-0">
                       <p className="font-medium text-ink-100 truncate max-w-[130px]">{playerName(p)}</p>
-                      <p className="text-[11px] text-ink-500 truncate max-w-[130px]">
+                      <p className="text-[11px] text-ink-500 truncate max-w-[180px]">
                         {teamInfo(match, p.team).name}{isGk(p) && ' · GK'}
+                        {events && <ReviewTag c={review.get(p.track_id)} />}
                       </p>
                     </div>
                   </div>
@@ -219,6 +251,7 @@ export default function PlayerTable({ matchId, match, players, onSelect }: Props
       <p className="px-4 py-2 border-t border-ink-800 text-[11px] text-ink-500">
         <span className="sm:hidden">선수를 누르면 패스·슈팅 위치를 볼 수 있습니다. 녹색 숫자는 해당 항목 최고 기록입니다.</span>
         <span className="hidden sm:inline">줄을 누르면 선수별 패스·슈팅 위치를 볼 수 있습니다. 열 제목을 누르면 정렬됩니다. 녹색 숫자는 해당 항목 최고 기록입니다.</span>
+        {events && <span className="block mt-1">‘검수 n/m’은 그 선수의 패스·슈팅·볼 탈취 기록 m개 중 사람이 확인하거나 고친 수입니다. 검수 안 된 기록은 자동 분석이라 틀릴 수 있습니다.</span>}
       </p>
     </section>
   )
