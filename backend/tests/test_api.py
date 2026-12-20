@@ -1,5 +1,7 @@
 """API 통합 테스트 — 샘플 분석 → 결과 조회 → 트랙 편집 → 내보내기."""
 
+import gzip
+import json
 import os
 import tempfile
 
@@ -756,7 +758,6 @@ def test_learn_skips_name_contested_by_two_pieces(client):
 def test_confirm_scene_guesses_and_block_same_name_twice_in_scene(client):
     """장면 단위 확인: 물음표 조각 여러 개를 한 번에 확정한다. 확정한 조각과 같은 장면의 다른 추정은 떼어 낸다.
     그리고 여러 단계로 묶인 조각(대표의 자식의 자식)과 같은 장면에 겹쳐도 같은 이름이 둘 확정되지 않는다(409, force면 다른 쪽 이름을 뺌)."""
-    import json
     from app.models import Match
     from app.services.result_service import pack_overlay
     m = client.post("/api/matches", json={"title": "장면 확인"}).json()
