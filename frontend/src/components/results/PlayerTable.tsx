@@ -68,7 +68,7 @@ function reviewCounts(events: MatchEvent[] | undefined) {
     for (const id of new Set([e.player, e.target].filter((x): x is string => !!x))) {
       const c = m.get(id) ?? { done: 0, all: 0 }
       c.all++
-      if (e.edited || e.manual) c.done++
+      if ((e.edited || e.manual) && !e.detail.recheck) c.done++
       m.set(id, c)
     }
   }

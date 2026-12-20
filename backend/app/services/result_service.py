@@ -161,7 +161,7 @@ def _remap_events(ev_rows: List[MatchEvent], head: Dict[str, str], team_of: Dict
             elif tgt is None and detail.get("reason") in ("intercepted", "completed", None):
                 success = False
                 detail["reason"] = "lost"
-            if r.edited and not r.manual and was is not None and detail["reason"] != was:
+            if (r.edited or r.manual) and was is not None and detail["reason"] != was:
                 # 사람이 확인한 뒤 선수 제외·팀 이동·합치기로 결과가 바뀌었다 → 검수 목록에 다시 올린다
                 detail["recheck"] = True
         elif r.kind == "recovery":
@@ -510,7 +510,7 @@ def export_rows(match: Match, view: Dict) -> Tuple[List[List], List[List]]:
         for tid in {e.get("player"), e.get("target")} - {None}:
             c = review.setdefault(tid, [0, 0])
             c[1] += 1
-            if e.get("edited") or e.get("manual"):
+            if (e.get("edited") or e.get("manual")) and not (e.get("detail") or {}).get("recheck"):
                 c[0] += 1
     head = [c[0] for c in CSV_COLUMNS]
     if view.get("period"):   # 전반·후반만 뽑아도 출전 시간은 경기 전체 추적값이다 — 표에 그렇게 적는다

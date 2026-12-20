@@ -53,7 +53,7 @@ export default function PlayerModal({ matchId, result, player, players, onClose,
   const keyPasses = useMemo(() => {
     const shotsAll = result.events.filter(e => e.kind === 'shot')
     return passes.filter(p => p.success && p.target && shotsAll.some(sh =>
-      sh.player === p.target && sh.t >= p.t && sh.t - (p.t_end ?? p.t) <= KEY_PASS_WINDOW_S))
+      sh.player === p.target && sh.t >= p.t && sh.t - (p.t_end ?? p.t) >= -1 && sh.t - (p.t_end ?? p.t) <= KEY_PASS_WINDOW_S))
   }, [passes, result.events])
 
   const clipsOf = (evs: MatchEvent[], label: (e: MatchEvent) => string): Clip[] =>

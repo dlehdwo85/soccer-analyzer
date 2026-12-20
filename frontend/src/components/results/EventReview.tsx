@@ -129,9 +129,13 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
   const scope = result.period === 1 ? '전반' : result.period === 2 ? '후반' : '경기 전체'
 
   // 키보드 검수 (검수 전 목록): Enter 맞음 · X 기록 아님 · E 고치기 · R 다시 보기 · ↓/↑ 다음/이전 줄
+  const box = useRef<HTMLElement>(null)
   const keys = useRef<(ev: KeyboardEvent) => void>(() => {})
   keys.current = (ev: KeyboardEvent) => {
     if (filter !== 'todo' || editing !== null || adding || busy || typing(ev.target) || ev.ctrlKey || ev.metaKey || ev.altKey) return
+    // 다른 영역(영상 조작 등)을 쓰는 중이면 무시 — 초점이 검수 목록 안이거나 아무 데도 없을 때만
+    const act = document.activeElement
+    if (act && act !== document.body && !box.current?.contains(act)) return
     if (list.length === 0) return
     const k = ev.key.toLowerCase()
     if (!['arrowdown', 'arrowup', 'enter', 'x', 'delete', 'e', 'r'].includes(k)) return
@@ -163,7 +167,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
   }, [])
 
   return (
-    <section className="card overflow-hidden">
+    <section ref={box} className="card overflow-hidden">
       <div className="p-4 border-b border-ink-800 space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {FILTERS.map(f => (
@@ -247,6 +251,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                   onDelete={async () => { if (await run(() => api.updateEvent(matchId, e.id, { deleted: true }), '이벤트를 지웠습니다')) setEditing(null) }}
                   onSubmit={async v => {
                     const body: EventPatch = { player: v.player, target: v.target ?? null, result: v.result }
+                    if (v.kind === 'pass' || v.kind === 'shot') body.kind = v.kind   // 자막 보정으로 슈팅으로 보인 패스
                     if (v.t !== undefined) body.t = v.t
                     if (filter === 'todo') {
                       if (await reviewAndNext(e, body, '수정했습니다')) setEditing(null)
