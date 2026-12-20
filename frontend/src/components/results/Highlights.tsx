@@ -16,7 +16,7 @@ function buildItems(result: MatchResult, players: Map<string, PlayerRow>): Item[
     if (e.kind === 'pass') { lastPass = e.success && e.target ? e : null; continue }
     if (e.kind === 'recovery') { lastPass = null; continue }
     if (e.kind !== 'shot') continue
-    const assisted = lastPass && lastPass.target === e.player && e.t - (lastPass.t_end ?? lastPass.t) <= 8 ? lastPass : null
+    const assisted = lastPass && lastPass.target === e.player && e.t - (lastPass.t_end ?? lastPass.t) >= -1 && e.t - (lastPass.t_end ?? lastPass.t) <= 8 ? lastPass : null
     const tags: string[] = e.detail.outcome === 'on_target' ? ['유효 슈팅'] : []
     if (assisted) tags.push('키패스')
     if ((e.detail.xg ?? 0) >= 0.3) tags.push('결정적 기회')
