@@ -1110,3 +1110,15 @@ def test_delete_after_team_move_is_allowed(client, analyzed):
     client.patch(f"{url}/events/{ok_pass['id']}", json={"target": mate, "result": "completed"})
     client.patch(f"{url}/players/{mate}", json={"team": "away"})
     assert client.patch(f"{url}/events/{ok_pass['id']}", json={"deleted": True}).status_code == 200
+
+
+def test_recheck_not_counted_as_reviewed(client, analyzed):
+    url = f"/api/matches/{analyzed}"
+    res = client.get(f"{url}/result").json()
+    home = [p["track_id"] for p in res["players"] if p["team"] == "home" and not p["minor"]]
+    a, b = home[0], home[1]
+    r = client.post(f"{url}/events", json={"kind": "pass", "t": 7.0, "player": a, "target": b, "result": "completed"})
+    eid = r.json()["id"]
+    client.patch(f"{url}/players/{b}", json={"excluded": True})
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert e["detail"].get("recheck") is True   # 직접 추가한 기록도 결과가 바뀌면 다시 확인

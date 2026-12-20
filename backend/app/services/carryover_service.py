@@ -350,10 +350,13 @@ def _carry_events(db: Session, match: Match, evs: List, old: _Ov, new: _Ov, ohea
         if ok and not e.manual:
             # 지운 기록은 같은 선수가 찬 것에만 옮긴다 — 바로 옆의 다른 선수 정상 패스가 대신 지워지지 않게
             pd = pick(e.player, tv) if e.deleted else None
-            row = min((r for r in pool.get((e.kind, flip.get(e.team, e.team)), [])
-                       if r.id not in used and abs(r.t - t) <= EVENT_WIN_S
-                       and (pd is None or nhead.get(r.player, r.player) == nhead[pd])),
-                      key=lambda r: abs(r.t - t), default=None)
+            side = flip.get(e.team, e.team)
+            # 사람이 패스를 슈팅으로 확정한 기록은 새 분석에서 다시 패스로 잡힌다 → 둘 다 찾고 종류는 사람이 정한 대로
+            cands = pool.get((e.kind, side), []) + (pool.get(("pass", side), []) if e.kind == "shot" and not e.deleted else [])
+            row = None if e.deleted and pd is None else min(   # 지운 기록의 선수를 못 찾으면 옮기지 않는다
+                (r for r in cands if r.id not in used and abs(r.t - t) <= EVENT_WIN_S
+                 and (pd is None or nhead.get(r.player, r.player) == nhead[pd])),
+                key=lambda r: (r.kind != e.kind, abs(r.t - t)), default=None)
             ok = row is not None
         if ok and not e.deleted:
             p, tg = pick(e.player, tv), (pick(e.target, tv) if e.target else None)
@@ -374,6 +377,9 @@ def _carry_events(db: Session, match: Match, evs: List, old: _Ov, new: _Ov, ohea
         else:   # 사람이 확인한 선수·받은 선수·결과를 그대로
             detail = _loads(row.detail_json, {})
             detail.update({k: v for k, v in _loads(e.detail_json, {}).items() if k in ("reason", "outcome")})
+            if row.kind != e.kind:
+                row.kind = e.kind
+                detail.pop("reason", None)
             row.player, row.target, row.success, row.detail_json = p, tg, e.success, json.dumps(detail)
         row.edited = True
     return c
