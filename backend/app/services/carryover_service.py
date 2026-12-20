@@ -348,8 +348,12 @@ def _carry_events(db: Session, match: Match, evs: List, old: _Ov, new: _Ov, ohea
         key = "manual_events" if e.manual else "event_edits"
         t, tv, ok, row, p, tg = e.t + dt, e.t + old.s0, inside(e), None, None, None
         if ok and not e.manual:
+            # 지운 기록은 같은 선수가 찬 것에만 옮긴다 — 바로 옆의 다른 선수 정상 패스가 대신 지워지지 않게
+            pd = pick(e.player, tv) if e.deleted else None
             row = min((r for r in pool.get((e.kind, flip.get(e.team, e.team)), [])
-                       if r.id not in used and abs(r.t - t) <= EVENT_WIN_S), key=lambda r: abs(r.t - t), default=None)
+                       if r.id not in used and abs(r.t - t) <= EVENT_WIN_S
+                       and (pd is None or nhead.get(r.player, r.player) == nhead[pd])),
+                      key=lambda r: abs(r.t - t), default=None)
             ok = row is not None
         if ok and not e.deleted:
             p, tg = pick(e.player, tv), (pick(e.target, tv) if e.target else None)

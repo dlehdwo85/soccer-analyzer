@@ -98,7 +98,7 @@ def add_event_stats(stats: Dict[str, Dict], events: Iterable[Event]) -> None:
     pending: Optional[Tuple[str, str, float]] = None  # 최근 성공 패스 (패서, 받은 선수, 받은 시각)
     for e in sorted(events, key=lambda ev: ev.t):
         if e.kind == "shot":
-            if pending and pending[1] == e.player and e.t - pending[2] <= KEY_PASS_WINDOW_S:
+            if pending and pending[1] == e.player and -1.0 <= e.t - pending[2] <= KEY_PASS_WINDOW_S:
                 g(pending[0])["key_passes"] += 1
             pending = None
         elif e.kind == "pass":

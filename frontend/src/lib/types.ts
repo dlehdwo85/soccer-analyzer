@@ -237,6 +237,8 @@ export interface MatchEvent {
     /** 호루라기 뒤 프리킥·페널티킥 — 재개하지 않은 팀의 파울(또는 오프사이드). 파울한 선수(추정)는 target */
     foul?: boolean
     whistle_t?: number
+    /** 사람이 확인한 뒤 선수 제외·팀 이동·합치기로 결과가 바뀐 기록 — 다시 확인할 것 */
+    recheck?: boolean
   }
 }
 
@@ -413,9 +415,11 @@ export interface Health {
   r2: boolean
 }
 
-export type EventResult = 'completed' | 'intercepted' | 'out' | 'on_target' | 'off_target' | 'blocked'
+export type EventResult = 'completed' | 'intercepted' | 'out' | 'lost' | 'on_target' | 'off_target' | 'blocked'
 
 export interface EventPatch {
+  /** 화면에 보인 종류로 확정 (점수 자막 보정으로 골 슈팅으로 보인 패스) */
+  kind?: 'pass' | 'shot'
   player?: string
   target?: string | null
   result?: EventResult

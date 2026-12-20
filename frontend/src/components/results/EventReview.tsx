@@ -1,9 +1,9 @@
 'use client'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Clock, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { EventKind, EventResult, MatchEvent, MatchResult, PlayerRow, Team } from '@/lib/types'
+import { EventKind, EventPatch, EventResult, MatchEvent, MatchResult, PlayerRow, Team } from '@/lib/types'
 import { cn, eventLabel, eventTone, fmtClock, KIND_LABEL, parseClock, playerName, teamInfo } from '@/lib/utils'
 import Badge from '@/components/ui/Badge'
 
@@ -21,18 +21,37 @@ const FILTERS: { key: Filter; label: string }[] = [
 ]
 
 const RESULTS: Record<EventKind, { value: EventResult; label: string }[]> = {
-  pass: [{ value: 'completed', label: '성공 (받은 선수)' }, { value: 'intercepted', label: '차단 (가로챈 선수)' }, { value: 'out', label: '아웃' }],
+  pass: [{ value: 'completed', label: '성공 (받은 선수)' }, { value: 'intercepted', label: '차단 (가로챈 선수)' }, { value: 'out', label: '아웃' }, { value: 'lost', label: '끊김 (받은 선수 모름)' }],
   shot: [{ value: 'on_target', label: '유효 슈팅' }, { value: 'off_target', label: '빗나감' }, { value: 'blocked', label: '블록' }],
   recovery: [],
   set_piece: [],
 }
 
-/** 사람이 아직 확인하지 않은 패스·슈팅·볼 탈취 (자막 기준 골은 고칠 수 없어 뺀다) */
+/** 사람이 아직 확인하지 않은 패스·슈팅·볼 탈취 (자막 기준 골은 고칠 수 없어 뺀다)
+ *  + 확인한 뒤 선수 정리(제외·팀 이동·합치기)로 결과가 바뀐 기록 */
 const needsReview = (e: MatchEvent) =>
-  e.id >= 0 && !e.edited && !e.manual && (e.kind === 'pass' || e.kind === 'shot' || e.kind === 'recovery')
+  e.id >= 0 && (e.kind === 'pass' || e.kind === 'shot' || e.kind === 'recovery') &&
+  ((!e.edited && !e.manual) || !!e.detail.recheck)
+
+/** '맞음' = 화면에 보이는 그대로 저장 (자동 보정으로 슈팅이 된 패스, 선수 정리로 바뀐 결과도 그대로 굳힌다) */
+function confirmBody(e: MatchEvent): EventPatch {
+  if (e.kind === 'shot') {
+    const r = e.detail.outcome ?? 'off_target'
+    return { kind: 'shot', result: r, target: r === 'blocked' ? e.target : null }
+  }
+  if (e.kind === 'pass') {
+    if (e.detail.reason === 'out') return { result: 'out' }
+    if (e.target) return { result: e.success ? 'completed' : 'intercepted', target: e.target }
+    return { result: 'lost' }
+  }
+  return e.target ? { target: e.target } : {}
+}
+
+const typing = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName))
 
 function currentResult(e: MatchEvent): EventResult | undefined {
-  if (e.kind === 'pass') return e.detail.reason === 'out' ? 'out' : e.success ? 'completed' : 'intercepted'
+  if (e.kind === 'pass') return e.detail.reason === 'out' ? 'out' : e.success ? 'completed' : e.target ? 'intercepted' : 'lost'
   if (e.kind === 'shot') return e.detail.outcome ?? 'off_target'
   return undefined
 }
@@ -54,6 +73,8 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
   const [editing, setEditing] = useState<number | null>(null)
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
+  /** 검수 전 목록에서 지금 보고 있는 줄 (키보드로 처리할 대상) */
+  const [cur, setCur] = useState<number | null>(null)
 
   const roster = useMemo(() => [...players.values()].filter(p => !p.excluded)
     .sort((a, b) => a.team.localeCompare(b.team) || Number(a.minor) - Number(b.minor) || playerName(a).localeCompare(playerName(b), 'ko')),
@@ -87,13 +108,59 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
   }
 
   /** 검수 전 목록에서 한 줄을 처리하면 다음 줄 장면을 바로 튼다 */
-  const reviewAndNext = async (e: MatchEvent, body: Parameters<typeof api.updateEvent>[2], ok: string) => {
+  const open = (e: MatchEvent) => {
+    setCur(e.id)
+    onSeek?.(e.t, eventLabel(e), e.team)
+    // 누른 버튼에 초점이 남으면 Enter 가 그 버튼을 다시 누르므로 초점을 뺀다 (키보드 검수용)
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  }
+  const reviewAndNext = async (e: MatchEvent, body: EventPatch, ok: string) => {
     const i = list.findIndex(x => x.id === e.id)
     const next = list.slice(i + 1).find(x => x.id !== e.id) ?? list.slice(0, i).find(x => x.id !== e.id)
-    if (await run(() => api.updateEvent(matchId, e.id, body), ok) && next) onSeek?.(next.t, eventLabel(next), next.team)
+    const done = await run(() => api.updateEvent(matchId, e.id, body), ok)
+    if (done) {
+      if (next) open(next)
+      else setCur(null)
+    }
+    return done
   }
   const todoAll = result.events.filter(needsReview).length
   const reviewable = result.events.filter(e => e.id >= 0 && (e.kind === 'pass' || e.kind === 'shot' || e.kind === 'recovery')).length
+  const scope = result.period === 1 ? '전반' : result.period === 2 ? '후반' : '경기 전체'
+
+  // 키보드 검수 (검수 전 목록): Enter 맞음 · X 기록 아님 · E 고치기 · R 다시 보기 · ↓/↑ 다음/이전 줄
+  const keys = useRef<(ev: KeyboardEvent) => void>(() => {})
+  keys.current = (ev: KeyboardEvent) => {
+    if (filter !== 'todo' || editing !== null || adding || busy || typing(ev.target) || ev.ctrlKey || ev.metaKey || ev.altKey) return
+    if (list.length === 0) return
+    const k = ev.key.toLowerCase()
+    if (!['arrowdown', 'arrowup', 'enter', 'x', 'delete', 'e', 'r'].includes(k)) return
+    // 초점이 버튼·링크에 있으면 Enter 는 그 버튼 몫 (가로채지 않는다)
+    if (k === 'enter' && ev.target instanceof HTMLElement && ev.target.closest('button, a, [role="button"]')) return
+    // 길게 눌러 여러 줄이 한꺼번에 처리되지 않게 — 반복은 줄 이동만
+    if (ev.repeat && k !== 'arrowdown' && k !== 'arrowup') return
+    const i = list.findIndex(x => x.id === cur)
+    if (i < 0) {   // 아직 고른 줄이 없으면(또는 목록에서 사라졌으면) 첫 줄을 열기만 한다
+      open(list[0])
+      ev.preventDefault()
+      return
+    }
+    const e = list[i]
+    if (k === 'arrowdown' || k === 'arrowup') {
+      const n = list[Math.min(list.length - 1, Math.max(0, i + (k === 'arrowdown' ? 1 : -1)))]
+      open(n)
+    } else if (k === 'enter') reviewAndNext(e, confirmBody(e), e.kind === 'pass' && !e.success ? '실패로 확인했습니다' : '맞음으로 확인했습니다')
+    else if (k === 'x' || k === 'delete') reviewAndNext(e, { deleted: true }, '기록에서 뺐습니다')
+    else if (k === 'e') { setCur(e.id); setEditing(e.id); setAdding(false) }
+    else if (k === 'r') open(e)
+    else return
+    ev.preventDefault()
+  }
+  useEffect(() => {
+    const h = (ev: KeyboardEvent) => keys.current(ev)
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
 
   return (
     <section className="card overflow-hidden">
@@ -104,7 +171,10 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
           ))}
           <div className="ml-auto flex gap-1.5">
             <button className="btn-secondary !py-1.5 !px-3 text-xs" disabled={busy}
-              onClick={() => confirm('직접 추가한 이벤트를 지우고, 지운 이벤트를 되살릴까요? (선수·결과 수정은 유지)') &&
+              onClick={() => confirm(
+                '전반·후반 모두(경기 전체)에 적용됩니다.\n' +
+                `직접 추가한 이벤트를 모두 지우고(지금 보이는 구간에만 ${result.events.filter(x => x.manual).length}개), 지운 이벤트를 모두 되살립니다.\n` +
+                '지운 추가 이벤트는 되돌릴 수 없습니다. 선수·결과 수정은 그대로 둡니다. 계속할까요?') &&
                 run(() => api.resetEvents(matchId), '이벤트를 되돌렸습니다')}>
               <RotateCcw className="w-3.5 h-3.5" />되돌리기
             </button>
@@ -136,7 +206,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
         {adding && (
           <EventForm result={result} roster={roster} busy={busy} getVideoTime={getVideoTime}
             onCancel={() => setAdding(false)}
-            onSubmit={async v => { if (await run(() => api.createEvent(matchId, v), '이벤트를 추가했습니다')) setAdding(false) }} />
+            onSubmit={async v => { if (await run(() => api.createEvent(matchId, { ...v, t: v.t ?? 0 }), '이벤트를 추가했습니다')) setAdding(false) }} />
         )}
       </div>
 
@@ -155,10 +225,18 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
             {' '}<b className="text-ink-200">맞음</b>(그대로 확정), <b className="text-ink-200">고치기</b>(선수·결과 바꾸기),
             {' '}<b className="text-ink-200">기록 아님</b>(지우기) 중 하나를 누르세요. 누르면 다음 장면이 바로 재생됩니다.
             위에서 선수를 고르면 그 선수가 차거나 받은 기록만 봅니다. 확인한 기록은 다시 분석해도 바뀌지 않습니다.
-            <span className="block mt-1 num text-ink-300">경기 전체 검수 {reviewable - todoAll} / {reviewable} · 이 목록 남은 것 {list.length}개</span>
+            {' '}<b className="text-amber-300">다시 확인</b> 표시는 확인한 뒤 선수 정리(제외·팀 이동·합치기)로 결과가 바뀐 기록입니다.
+            <span className="block mt-1 text-ink-500">
+              키보드: <kbd className="kbd">Enter</kbd> 맞음 · <kbd className="kbd">X</kbd> 기록 아님 · <kbd className="kbd">E</kbd> 고치기 ·
+              {' '}<kbd className="kbd">R</kbd> 다시 보기 · <kbd className="kbd">↓</kbd><kbd className="kbd">↑</kbd> 다음·이전 줄
+            </span>
+            <span className="block mt-1 num text-ink-300">{scope} 검수 {reviewable - todoAll} / {reviewable} · 이 목록 남은 것 {list.length}개</span>
           </div>
         )}
-        {list.length === 0 && <p className="text-sm text-ink-500 text-center py-12">{filter === 'todo' ? '검수할 기록이 없습니다 — 모두 확인했습니다' : '조건에 맞는 이벤트가 없습니다'}</p>}
+        {list.length === 0 && <p className="text-sm text-ink-500 text-center py-12">
+          {filter !== 'todo' ? '조건에 맞는 이벤트가 없습니다'
+            : todoAll === 0 ? `${scope} 기록을 모두 확인했습니다` : `이 조건에는 남은 기록이 없습니다 (${scope}에 ${todoAll}개 남음)`}
+        </p>}
         {list.map(e => {
           const t = teamInfo(result.match, e.team)
           if (editing === e.id) {
@@ -168,8 +246,13 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                   onCancel={() => setEditing(null)}
                   onDelete={async () => { if (await run(() => api.updateEvent(matchId, e.id, { deleted: true }), '이벤트를 지웠습니다')) setEditing(null) }}
                   onSubmit={async v => {
-                    const ok = await run(() => api.updateEvent(matchId, e.id, { player: v.player, target: v.target ?? null, result: v.result, t: v.t }),
-                      '수정했습니다')
+                    const body: EventPatch = { player: v.player, target: v.target ?? null, result: v.result }
+                    if (v.t !== undefined) body.t = v.t
+                    if (filter === 'todo') {
+                      if (await reviewAndNext(e, body, '수정했습니다')) setEditing(null)
+                      return
+                    }
+                    const ok = await run(() => api.updateEvent(matchId, e.id, body), '수정했습니다')
                     if (ok) setEditing(null)
                   }} />
               </div>
@@ -178,9 +261,9 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
           const quick = (filter === 'fail' || filter === 'todo') && e.kind === 'pass' && !e.success && e.id >= 0
           const quickTodo = filter === 'todo' && !quick
           return (
-            <div key={e.id} className={cn((quick || quickTodo) && 'pb-2.5')}>
+            <div key={e.id} className={cn((quick || quickTodo) && 'pb-2.5', filter === 'todo' && cur === e.id && 'bg-ink-850 shadow-[inset_3px_0_0_#c6f432]')}>
             <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
-              <button onClick={() => onSeek?.(e.t, eventLabel(e), e.team)} disabled={!onSeek}
+              <button onClick={() => open(e)} disabled={!onSeek}
                 className="flex items-center gap-3 flex-1 min-w-0 text-left disabled:cursor-default">
                 <span className="num text-xs text-ink-500 w-12 shrink-0">{fmtClock(e.t)}</span>
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />
@@ -195,7 +278,8 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                   )}
                   {e.kind === 'shot' && e.detail.xg != null && <span className="text-xs text-ink-500"> · xG {e.detail.xg.toFixed(2)}</span>}
                 </span>
-                {(e.manual || e.edited) && <Badge className="border-sky-500/30 text-sky-300 bg-sky-500/10">{e.manual ? '추가' : '수정'}</Badge>}
+                {e.detail.recheck ? <Badge className="border-amber-500/30 text-amber-300 bg-amber-500/10">다시 확인</Badge>
+                  : (e.manual || e.edited) && <Badge className="border-sky-500/30 text-sky-300 bg-sky-500/10">{e.manual ? '추가' : '수정'}</Badge>}
                 {onSeek && <Play className="w-3.5 h-3.5 text-ink-600 group-hover:text-volt shrink-0" />}
               </button>
               {e.id < 0 ? (
@@ -211,18 +295,18 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
             {quick && (filter === 'todo' ? (
               <QuickPassReview e={e} result={result} roster={roster} busy={busy}
                 onSuccess={tgt => reviewAndNext(e, { target: tgt, result: 'completed' }, '성공으로 고쳤습니다')}
-                onConfirm={() => reviewAndNext(e, {}, '실패로 확인했습니다')}
+                onConfirm={() => reviewAndNext(e, confirmBody(e), '실패로 확인했습니다')}
                 onNotPass={() => reviewAndNext(e, { deleted: true }, '패스 기록에서 뺐습니다')} />
             ) : (
               <QuickPassReview e={e} result={result} roster={roster} busy={busy}
                 onSuccess={tgt => run(() => api.updateEvent(matchId, e.id, { target: tgt, result: 'completed' }), '성공으로 고쳤습니다')}
-                onConfirm={() => run(() => api.updateEvent(matchId, e.id, {}), '실패로 확인했습니다')}
+                onConfirm={() => run(() => api.updateEvent(matchId, e.id, confirmBody(e)), '실패로 확인했습니다')}
                 onNotPass={() => run(() => api.updateEvent(matchId, e.id, { deleted: true }), '패스 기록에서 뺐습니다')} />
             ))}
             {quickTodo && (
               <div className="flex flex-wrap items-center gap-1.5 pl-[4.25rem] pr-4">
                 <button className="btn-primary !py-1 !px-2.5 text-xs" disabled={busy}
-                  onClick={() => reviewAndNext(e, {}, '맞음으로 확인했습니다')}>
+                  onClick={() => reviewAndNext(e, confirmBody(e), '맞음으로 확인했습니다')}>
                   <Check className="w-3.5 h-3.5" />맞음
                 </button>
                 <button className="btn-secondary !py-1 !px-2.5 text-xs" disabled={busy}
@@ -255,7 +339,7 @@ function QuickPassReview({ e, result, roster, busy, onSuccess, onConfirm, onNotP
   onSuccess: (target: string) => void; onConfirm: () => void; onNotPass: () => void
 }) {
   const [tgt, setTgt] = useState(() => suggestReceiver(e, result))
-  const reviewed = e.edited || e.manual
+  const reviewed = (e.edited || e.manual) && !e.detail.recheck
   return (
     <div className="flex flex-wrap items-center gap-1.5 pl-[4.25rem] pr-4">
       <PlayerSelect className="!w-auto max-w-[180px]" result={result} roster={roster.filter(p => p.track_id !== e.player)}
@@ -297,29 +381,35 @@ function PlayerSelect({ result, roster, value, onChange, placeholder, className,
   )
 }
 
-type FormValue = { kind: EventKind; t: number; player: string; target?: string | null; result?: EventResult }
+/** t: 시간 칸을 바꿨을 때만 (그대로 두면 소수점 시각이 초 단위로 잘리지 않게 보내지 않는다) */
+type FormValue = { kind: EventKind; t?: number; player: string; target?: string | null; result?: EventResult }
 
 function EventForm({ initial, result, roster, busy, onSubmit, onCancel, onDelete, getVideoTime }: {
   initial?: MatchEvent; result: MatchResult; roster: PlayerRow[]; busy: boolean
   onSubmit: (v: FormValue) => void; onCancel: () => void; onDelete?: () => void; getVideoTime?: () => number | null
 }) {
   const [kind, setKind] = useState<EventKind>(initial?.kind ?? 'shot')
-  const [time, setTime] = useState(fmtClock(initial?.t ?? getVideoTime?.() ?? 0))
+  const [time0] = useState(() => fmtClock(initial?.t ?? getVideoTime?.() ?? 0))
+  const [time, setTime] = useState(time0)
   const [player, setPlayer] = useState(initial?.player ?? '')
   const [res, setRes] = useState<EventResult | undefined>(initial ? currentResult(initial) : 'on_target')
   const [target, setTarget] = useState(initial?.target ?? '')
   const pTeam = roster.find(p => p.track_id === player)?.team
   const other: Team | undefined = pTeam ? (pTeam === 'home' ? 'away' : 'home') : undefined
-  const needsTarget = (kind === 'pass' && res !== 'out') || kind === 'recovery'
+  const needsTarget = (kind === 'pass' && res !== 'out' && res !== 'lost') || kind === 'recovery'
   const targetTeam = kind === 'pass' ? (res === 'completed' ? pTeam : other) : kind === 'recovery' ? other : other
   const targetLabel = kind === 'pass' ? (res === 'completed' ? '받은 선수' : '가로챈 선수') : kind === 'recovery' ? '뺏긴 선수' : '막은 선수'
+  const showTarget = needsTarget || (kind === 'shot' && res === 'blocked')
+  // 결과·선수를 바꿔 상대 칸의 팀이 달라지면 예전 선택은 버린다 (안 보이는 값이 저장돼 결과가 뒤바뀌지 않게)
+  const tgtTeam = roster.find(p => p.track_id === target)?.team
+  const target_ = showTarget && target && target !== player && (!targetTeam || tgtTeam === targetTeam) ? target : ''
 
   const submit = () => {
     const t = parseClock(time)
     if (t === null) return toast.error('시간은 분:초 형식으로 입력하세요 (예: 12:34)')
     if (!player) return toast.error('선수를 고르세요')
-    if (kind === 'pass' && res !== 'out' && !target) return toast.error(`${targetLabel}를 고르세요`)
-    onSubmit({ kind, t, player, target: target || null, result: kind === 'recovery' ? undefined : res })
+    if (kind === 'pass' && needsTarget && !target_) return toast.error(`${targetLabel}를 고르세요`)
+    onSubmit({ kind, t: initial && time === time0 ? undefined : t, player, target: target_ || null, result: kind === 'recovery' ? undefined : res })
   }
 
   return (
@@ -351,8 +441,9 @@ function EventForm({ initial, result, roster, busy, onSubmit, onCancel, onDelete
             {RESULTS[kind].map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
           </select>
         )}
-        {(needsTarget || (kind === 'shot' && res === 'blocked')) && (
-          <PlayerSelect result={result} roster={roster} value={target} onChange={setTarget} placeholder={targetLabel} only={targetTeam} />
+        {showTarget && (
+          <PlayerSelect result={result} roster={roster.filter(p => p.track_id !== player)} value={target_} onChange={setTarget}
+            placeholder={targetLabel} only={targetTeam} />
         )}
       </div>
       <div className="flex gap-2">

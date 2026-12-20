@@ -154,18 +154,24 @@ def _remap_events(ev_rows: List[MatchEvent], head: Dict[str, str], team_of: Dict
                     (spans or {}).get(r.target) if r.target else None,
                     tgt is not None and team_of.get(tgt) == team):
                 continue
+            was = detail.get("reason")
             if tgt is not None and detail.get("reason") != "out":
                 success = team_of[tgt] == team
                 detail["reason"] = "completed" if success else "intercepted"
             elif tgt is None and detail.get("reason") in ("intercepted", "completed", None):
                 success = False
                 detail["reason"] = "lost"
+            if r.edited and not r.manual and was is not None and detail["reason"] != was:
+                # 사람이 확인한 뒤 선수 제외·팀 이동·합치기로 결과가 바뀌었다 → 검수 목록에 다시 올린다
+                detail["recheck"] = True
         elif r.kind == "recovery":
             if tgt == p or (tgt is not None and team_of[tgt] == team):
                 continue
         elif r.kind == "shot":
             if tgt is not None and team_of[tgt] == team:
                 tgt = None
+                if r.edited and detail.get("outcome") == "blocked":
+                    detail["recheck"] = True
             success = detail.get("outcome") == "on_target"
         out.append((r, Event(r.kind, r.t, team, p, t_end=r.t_end, target=tgt, x=r.x, y=r.y,
                              x2=r.x2, y2=r.y2, success=success, detail=detail)))
@@ -225,7 +231,9 @@ def apply_goals(pairs: List[Tuple[MatchEvent, Event]], meta: Dict) -> Dict:
     for g in sb.get("goals") or []:
         tb, team = float(g["t_board"]), g.get("team")
         mine = [(r, e) for r, e in pairs if e.team == team and tb - 25.0 <= e.t <= tb + 1.0]
-        hand = [x for x in mine if x[1].kind == "shot" and (getattr(x[0], "manual", False) or getattr(x[0], "edited", False))]
+        # 사람이 빗나감·블록으로 확인한 슈팅은 골 장면 후보가 아니다 (그 선수가 득점자로 잡히면 틀린다)
+        hand = [x for x in mine if x[1].kind == "shot" and (getattr(x[0], "manual", False) or getattr(x[0], "edited", False))
+                and (x[1].detail or {}).get("outcome") not in ("off_target", "blocked")]
         near = [(r, e) for r, e in mine if e.t >= tb - 20.0
                 and not (getattr(r, "manual", False) or getattr(r, "edited", False))]
         shots = [x for x in near if x[1].kind == "shot"]
@@ -342,6 +350,8 @@ def build_view(db: Session, match: Match, include_events: bool = True, period: O
             pairs = [(r, e) for r, e in pairs if e.t >= ht]
             t_from = max(0.0, ht)
     events = [e for _, e in pairs]
+    # 사람이 넣거나 확인한 기록이 있는 선수는 '짧은 조각'으로 숨기지 않는다 (엑셀·기본 표에서 빠지면 안 됨)
+    human = {tid for r, e in pairs if r.manual or r.edited for tid in (e.player, e.target) if tid}
 
     # 출전 시간·평균 위치는 병합된 트랙의 원시값을 더하고, 볼 기록은 이벤트에서 다시 센다
     members: Dict[str, List[Dict]] = {}
@@ -378,7 +388,8 @@ def build_view(db: Session, match: Match, include_events: bool = True, period: O
             "label": r.label,
             "color_hex": r.color_hex,
             "has_thumbnail": bool(r.thumbnail) or any(by_tid[t].thumbnail for t in merged_from),
-            "minor": bool(r.minor) and not merged_from and st["touches"] == 0,
+            "minor": bool(r.minor) and not merged_from and st["touches"] == 0 and not r.display_name
+                     and r.track_id not in human,
             "excluded": bool(r.excluded),
             "display_name": r.display_name,
             "jersey_number": r.jersey_number,
@@ -387,7 +398,7 @@ def build_view(db: Session, match: Match, include_events: bool = True, period: O
             "guessed_from": [t for t in merged_from if getattr(by_tid[t], "auto_merged", False)],
             "stats": st,
         })
-    players.sort(key=lambda p: (p["team"], p["excluded"], p["minor"], p["jersey_number"] or 999, p["track_id"]))
+    players.sort(key=lambda p: (p["team"], p["excluded"], p["minor"], 999 if p["jersey_number"] is None else p["jersey_number"], p["track_id"]))
 
     timeline = possession_timeline([Spell(sp.tid, sp.team, sp.t0 - t_from, sp.t1 - t_from, 0, 0, 0, 0)
                                     for sp in live], max(0.0, t_to - t_from), by_touch=True)
@@ -439,7 +450,7 @@ CSV_COLUMNS = [
     ("팀", lambda p, s, m: m.home_team_name if p["team"] == "home" else m.away_team_name),
     ("트랙", lambda p, s, m: p["track_id"]),
     ("이름", lambda p, s, m: p["display_name"] or ""),
-    ("등번호", lambda p, s, m: p["jersey_number"] or ""),
+    ("등번호", lambda p, s, m: "" if p["jersey_number"] is None else p["jersey_number"]),
     ("포지션", lambda p, s, m: "GK" if p["label"].endswith("_gk") else ""),
     ("출전(분)", lambda p, s, m: s["minutes_tracked"]),
     ("볼터치", lambda p, s, m: s["touches"]),
@@ -501,7 +512,10 @@ def export_rows(match: Match, view: Dict) -> Tuple[List[List], List[List]]:
             c[1] += 1
             if e.get("edited") or e.get("manual"):
                 c[0] += 1
-    players = [[c[0] for c in CSV_COLUMNS] + ["검수한 기록", "전체 기록"]]
+    head = [c[0] for c in CSV_COLUMNS]
+    if view.get("period"):   # 전반·후반만 뽑아도 출전 시간은 경기 전체 추적값이다 — 표에 그렇게 적는다
+        head = [h if h != "출전(분)" else "출전(분·경기 전체)" for h in head]
+    players = [head + ["검수한 기록", "전체 기록"]]
     names = {}
     for p in view["players"]:
         team = match.home_team_name if p["team"] == "home" else match.away_team_name

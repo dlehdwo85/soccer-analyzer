@@ -1038,3 +1038,75 @@ def test_failed_pass_quick_review_buttons(client, analyzed):
     assert all(x["id"] != c["id"] for x in r3["events"])
     assert pid(r3, c["player"])["passes_attempted"] == before["passes_attempted"] - 1
     client.post(f"{url}/events/reset")
+
+
+def test_event_review_keeps_what_was_saved(client, analyzed):
+    """GPT 검수(12/20) 지적: 저장은 됐는데 다시 보면 다르게 나오는 조합을 막고, 바뀐 검수 기록은 다시 올린다."""
+    url = f"/api/matches/{analyzed}"
+    res = client.get(f"{url}/result").json()
+    home = [p["track_id"] for p in res["players"] if p["team"] == "home" and not p["minor"]]
+    away = [p["track_id"] for p in res["players"] if p["team"] == "away" and not p["minor"]]
+    ok_pass = next(e for e in res["events"] if e["kind"] == "pass" and e["success"] and e["team"] == "home")
+    eid, me = ok_pass["id"], ok_pass["player"]
+    mate = next(t for t in home if t != me)
+
+    # 자기 자신에게 패스 · 상대에게 간 '성공' · 같은 팀이 '가로챈' 패스는 저장 전에 막는다
+    assert client.patch(f"{url}/events/{eid}", json={"target": me, "result": "completed"}).status_code == 422
+    assert client.patch(f"{url}/events/{eid}", json={"target": away[0], "result": "completed"}).status_code == 422
+    assert client.patch(f"{url}/events/{eid}", json={"target": mate, "result": "intercepted"}).status_code == 422
+    assert client.post(f"{url}/events", json={"kind": "recovery", "t": 5, "player": me, "target": mate}).status_code == 422
+    assert client.patch(f"{url}/events/{eid}", json={"target": mate, "result": "completed"}).status_code == 200
+
+    # 받은 선수를 제외하면 확인한 성공 패스의 결과가 바뀐다 → '다시 확인' 표시
+    client.patch(f"{url}/players/{mate}", json={"excluded": True})
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert e["detail"].get("recheck") is True and e["detail"]["reason"] == "lost"
+    client.patch(f"{url}/players/{mate}", json={"excluded": False})
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert not e["detail"].get("recheck")
+
+    # 패스를 슈팅으로 확정 (점수 자막 보정으로 골 슈팅으로 보였던 장면) — 받은 선수는 지워진다
+    r = client.patch(f"{url}/events/{eid}", json={"kind": "shot", "result": "on_target"})
+    assert r.status_code == 200, r.text
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert e["kind"] == "shot" and e["success"] is True and e["target"] is None and "reason" not in e["detail"]
+
+    # 블록 → 빗나감으로 고치면 막은 선수는 남지 않는다 (화면에서 칸이 사라져도 예전 값이 같이 와도)
+    assert client.patch(f"{url}/events/{eid}", json={"result": "blocked", "target": away[0]}).status_code == 200
+    assert client.patch(f"{url}/events/{eid}", json={"result": "off_target", "target": away[0]}).status_code == 200
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert e["target"] is None and e["detail"]["outcome"] == "off_target"
+
+    # 시각을 옮기면 끝난 시각도 같이 옮긴다
+    before = e["t_end"] - e["t"]
+    client.patch(f"{url}/events/{eid}", json={"t": e["t"] + 10})
+    e2 = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
+    assert abs((e2["t_end"] - e2["t"]) - before) < 0.01
+
+    # 등번호 0번은 빈칸이 아니다
+    client.patch(f"{url}/players/{mate}", json={"jersey_number": 0})
+    assert ",0," in client.get(f"{url}/export.csv").text
+
+
+def test_confirm_lost_pass_clears_recheck(client, analyzed):
+    url = f"/api/matches/{analyzed}"
+    res = client.get(f"{url}/result").json()
+    home = [p["track_id"] for p in res["players"] if p["team"] == "home" and not p["minor"]]
+    ok_pass = next(e for e in res["events"] if e["kind"] == "pass" and e["success"] and e["team"] == "home")
+    mate = next(t for t in home if t != ok_pass["player"])
+    client.patch(f"{url}/events/{ok_pass['id']}", json={"target": mate, "result": "completed"})
+    client.patch(f"{url}/players/{mate}", json={"excluded": True})
+    assert client.patch(f"{url}/events/{ok_pass['id']}", json={"result": "lost"}).status_code == 200
+    e = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == ok_pass["id"])
+    assert e["detail"]["reason"] == "lost" and not e["detail"].get("recheck") and e["success"] is False and e["target"] is None
+
+
+def test_delete_after_team_move_is_allowed(client, analyzed):
+    url = f"/api/matches/{analyzed}"
+    res = client.get(f"{url}/result").json()
+    home = [p["track_id"] for p in res["players"] if p["team"] == "home" and not p["minor"]]
+    ok_pass = next(e for e in res["events"] if e["kind"] == "pass" and e["success"] and e["team"] == "home")
+    mate = next(t for t in home if t != ok_pass["player"])
+    client.patch(f"{url}/events/{ok_pass['id']}", json={"target": mate, "result": "completed"})
+    client.patch(f"{url}/players/{mate}", json={"team": "away"})
+    assert client.patch(f"{url}/events/{ok_pass['id']}", json={"deleted": True}).status_code == 200
