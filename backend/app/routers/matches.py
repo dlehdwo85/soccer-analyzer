@@ -17,7 +17,7 @@ from app.schemas import (AIMatchSummaryOut, AIReportOut, AnalyzeRequest, Calibra
                          MatchUpdate, MergeRequest, PlayerUpdate, StatusOut, VideoUrlBody)
 from app.services import ai_match_service, ai_report_service, analysis_service
 from app.services.ai_report_service import build_player_context, context_basis
-from app.services.result_service import (CURRENT_VERSION, build_view, export_csv, export_xlsx, head_player, overlay_gzip_bytes,
+from app.services.result_service import (CURRENT_VERSION, _heads, build_view, export_csv, export_xlsx, head_player, overlay_gzip_bytes,
                                          thumbnail_for)
 
 logger = logging.getLogger(__name__)
@@ -887,6 +887,9 @@ def _apply_result(ev: MatchEvent, result: Optional[str], target_given: bool, tar
         if result == "out":
             ev.target, ev.success = None, False
             detail["reason"] = "out"
+        elif result == "lost":   # 받은 선수 없이 끊김 (받은 선수를 제외한 뒤 '실패 맞음'으로 확인할 때)
+            ev.target, ev.success = None, False
+            detail["reason"] = "lost"
         elif result in ("completed", "intercepted"):
             if not ev.target:
                 raise HTTPException(422, "패스를 받은(가로챈) 선수를 지정하세요")
@@ -900,11 +903,32 @@ def _apply_result(ev: MatchEvent, result: Optional[str], target_given: bool, tar
                 raise HTTPException(422, "슈팅 결과는 on_target / off_target / blocked 중 하나입니다")
             detail["outcome"] = result
             ev.success = result == "on_target"
-            if result != "blocked" and not target_given:
-                ev.target = None
+        if detail.get("outcome") != "blocked":
+            ev.target = None   # 빗나감·유효 슈팅에 남은 '막은 선수'는 엑셀·검수 수에 잘못 잡힌다
     elif result:
         raise HTTPException(422, "볼 탈취에는 결과를 지정하지 않습니다")
     ev.detail_json = json.dumps(detail)
+
+
+def _check_sides(db: Session, match_id: int, ev: MatchEvent):
+    """저장한 대로 보이게: 결과 화면은 두 선수의 팀으로 성공·차단을 다시 정하고 자기 자신에게 한 패스는 빼므로
+    그렇게 바뀔 조합은 저장 전에 막는다 (합친 조각은 대표 조각 기준)."""
+    if not ev.target:
+        return
+    rows = db.query(MatchPlayer).filter(MatchPlayer.match_id == match_id).all()
+    head = _heads(rows)
+    team = {r.track_id: r.team for r in rows}
+    p, tg = head.get(ev.player, ev.player), head.get(ev.target, ev.target)
+    if p == tg:
+        raise HTTPException(422, "같은 선수를 상대로 고를 수 없습니다")
+    same = team.get(p) == team.get(tg)
+    reason = json.loads(ev.detail_json or "{}").get("reason")
+    if ev.kind == "pass" and reason == "completed" and not same:
+        raise HTTPException(422, "성공 패스는 같은 팀 선수가 받아야 합니다 — 상대가 받았으면 '차단'으로 고르세요")
+    if ev.kind == "pass" and reason == "intercepted" and same:
+        raise HTTPException(422, "가로챈 선수는 상대 팀이어야 합니다 — 같은 팀이 받았으면 '성공'으로 고르세요")
+    if ev.kind in ("recovery", "shot") and same:
+        raise HTTPException(422, "뺏긴(막은) 선수는 상대 팀이어야 합니다")
 
 
 @router.patch("/{match_id}/events/{event_id}")
@@ -923,9 +947,21 @@ def update_event(match_id: int, event_id: int, body: EventUpdate, db: Session = 
         ev.deleted = data["deleted"]
     if data.get("player"):
         ev.player = data["player"]
+    if data.get("kind") and data["kind"] != ev.kind and ev.kind in ("pass", "shot"):
+        ev.kind = data["kind"]
+        detail = json.loads(ev.detail_json or "{}")
+        detail.pop("reason" if ev.kind == "shot" else "outcome", None)
+        ev.detail_json = json.dumps(detail)
+        if ev.kind == "shot":
+            ev.target = None
     if data.get("t") is not None:
+        # 끝난 시각도 같이 옮긴다 — 시작만 옮기면 키패스(받은 시각→슈팅)가 틀어진다
+        if ev.t_end is not None:
+            ev.t_end = max(data["t"], ev.t_end + data["t"] - ev.t)
         ev.t = data["t"]
     _apply_result(ev, data.get("result"), "target" in data, data.get("target"))
+    if not ev.deleted and {"player", "target", "result", "kind"} & set(data):
+        _check_sides(db, match_id, ev)   # 지우기·시각만 옮기기는 (선수 정리로 팀이 바뀐 기록이라도) 막지 않는다
     ev.edited = True
     db.commit()
     return {"ok": True, "id": ev.id}
@@ -947,6 +983,7 @@ def create_event(match_id: int, body: EventCreate, db: Session = Depends(get_db)
                     manual=True, edited=True)
     default = {"pass": "completed" if body.target else "out", "shot": "off_target"}.get(body.kind)
     _apply_result(ev, body.result or default, False, None)
+    _check_sides(db, match_id, ev)
     db.add(ev)
     db.commit()
     return {"ok": True, "id": ev.id}

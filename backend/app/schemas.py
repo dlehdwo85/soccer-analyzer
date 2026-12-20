@@ -211,7 +211,9 @@ class VideoUrlBody(BaseModel):
 
 
 class EventUpdate(BaseModel):
-    """이벤트 검수. result — 패스: completed|intercepted|out, 슈팅: on_target|off_target|blocked."""
+    """이벤트 검수. result — 패스: completed|intercepted|out|lost, 슈팅: on_target|off_target|blocked.
+    kind — 화면에 보인 종류로 확정 (점수 자막 때문에 골 슈팅으로 보인 패스를 '맞음'으로 확인할 때)."""
+    kind: Optional[Literal["pass", "shot"]] = None
     player: Optional[str] = None
     target: Optional[str] = None
     result: Optional[str] = None
