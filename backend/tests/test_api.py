@@ -1079,10 +1079,11 @@ def test_event_review_keeps_what_was_saved(client, analyzed):
     assert e["target"] is None and e["detail"]["outcome"] == "off_target"
 
     # 시각을 옮기면 끝난 시각도 같이 옮긴다
-    before = e["t_end"] - e["t"]
     client.patch(f"{url}/events/{eid}", json={"t": e["t"] + 10})
     e2 = next(x for x in client.get(f"{url}/result").json()["events"] if x["id"] == eid)
-    assert abs((e2["t_end"] - e2["t"]) - before) < 0.01
+    if e["t_end"] is not None:
+        assert abs((e2["t_end"] - e2["t"]) - (e["t_end"] - e["t"])) < 0.01
+    assert abs(e2["t"] - (e["t"] + 10)) < 0.01
 
     # 등번호 0번은 빈칸이 아니다
     client.patch(f"{url}/players/{mate}", json={"jersey_number": 0})
