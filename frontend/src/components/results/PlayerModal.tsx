@@ -49,12 +49,21 @@ export default function PlayerModal({ matchId, result, player, players, onClose,
   const shots = mine.filter(e => e.kind === 'shot' && e.player === player.track_id)
   const recov = mine.filter(e => e.kind === 'recovery' && e.player === player.track_id)
   const inter = mine.filter(e => e.kind === 'pass' && e.target === player.track_id && !e.success)
-  // 받은 선수가 8초 안에 슈팅한 패스 (서버의 키패스 기준과 같다)
+  // 받은 선수가 8초 안에 슈팅한 패스 — 서버(stats.add_event_stats)·하이라이트와 같은 기준:
+  // 그 사이 다른 패스·볼 탈취·슈팅이 끼면 키패스가 아니다
   const keyPasses = useMemo(() => {
-    const shotsAll = result.events.filter(e => e.kind === 'shot')
-    return passes.filter(p => p.success && p.target && shotsAll.some(sh =>
-      sh.player === p.target && sh.t >= p.t && sh.t - (p.t_end ?? p.t) >= -1 && sh.t - (p.t_end ?? p.t) <= KEY_PASS_WINDOW_S))
-  }, [passes, result.events])
+    const out: MatchEvent[] = []
+    let last: MatchEvent | null = null
+    for (const e of [...result.events].sort((a, b) => a.t - b.t)) {
+      if (e.kind === 'pass') { last = e.success && e.target ? e : null; continue }
+      if (e.kind === 'recovery') { last = null; continue }
+      if (e.kind !== 'shot') continue
+      const dt = last ? e.t - (last.t_end ?? last.t) : NaN
+      if (last && last.target === e.player && dt >= -1 && dt <= KEY_PASS_WINDOW_S && last.player === player.track_id) out.push(last)
+      last = null
+    }
+    return out
+  }, [result.events, player.track_id])
 
   const clipsOf = (evs: MatchEvent[], label: (e: MatchEvent) => string): Clip[] =>
     [...evs].sort((a, b) => a.t - b.t).map(e => ({ t: e.t, label: label(e), player: player.track_id }))

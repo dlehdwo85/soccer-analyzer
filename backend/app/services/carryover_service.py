@@ -352,7 +352,10 @@ def _carry_events(db: Session, match: Match, evs: List, old: _Ov, new: _Ov, ohea
             pd = pick(e.player, tv) if e.deleted else None
             side = flip.get(e.team, e.team)
             # 사람이 패스를 슈팅으로 확정한 기록은 새 분석에서 다시 패스로 잡힌다 → 둘 다 찾고 종류는 사람이 정한 대로
-            cands = pool.get((e.kind, side), []) + (pool.get(("pass", side), []) if e.kind == "shot" and not e.deleted else [])
+            # 패스 후보는 같은 선수가 찬 것만 (같은 팀 다른 선수의 정상 패스를 슈팅으로 덮지 않게) — 못 찾으면 옮기지 않는다
+            ps = pick(e.player, tv) if e.kind == "shot" and not e.deleted else None
+            cands = pool.get((e.kind, side), []) + ([r for r in pool.get(("pass", side), [])
+                                                     if nhead.get(r.player, r.player) == nhead[ps]] if ps else [])
             row = None if e.deleted and pd is None else min(   # 지운 기록의 선수를 못 찾으면 옮기지 않는다
                 (r for r in cands if r.id not in used and abs(r.t - t) <= EVENT_WIN_S
                  and (pd is None or nhead.get(r.player, r.player) == nhead[pd])),
