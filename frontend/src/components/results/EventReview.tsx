@@ -214,7 +214,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
         )}
       </div>
 
-      <div className="max-h-[620px] overflow-y-auto divide-y divide-ink-800">
+      <div className={cn('max-h-[620px] overflow-y-auto divide-y divide-ink-800', onSeek && 'pb-60')}>
         {filter === 'fail' && list.length > 0 && (
           <div className="px-4 py-3 bg-ink-900 text-xs text-ink-400 leading-relaxed">
             자동 분석은 공이 도착한 순간 가장 가까운 선수를 &lsquo;받은 선수&rsquo;로 정해서, 우리 선수와 상대가 함께 달려든 장면을 실패로 세기도 합니다.
@@ -230,9 +230,10 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
             {' '}<b className="text-ink-200">기록 아님</b>(지우기) 중 하나를 누르세요. 누르면 다음 장면이 바로 재생됩니다.
             위에서 선수를 고르면 그 선수가 차거나 받은 기록만 봅니다. 확인한 기록은 다시 분석해도 바뀌지 않습니다.
             {' '}<b className="text-amber-300">다시 확인</b> 표시는 확인한 뒤 선수 정리(제외·팀 이동·합치기)로 결과가 바뀐 기록입니다.
-            <span className="block mt-1 text-ink-500">
-              키보드: <kbd className="kbd">Enter</kbd> 맞음 · <kbd className="kbd">X</kbd> 기록 아님 · <kbd className="kbd">E</kbd> 고치기 ·
-              {' '}<kbd className="kbd">R</kbd> 다시 보기 · <kbd className="kbd">↓</kbd><kbd className="kbd">↑</kbd> 다음·이전 줄
+            <span className="block mt-2 text-[13px] text-ink-300">
+              키보드: <kbd className="kbd">Enter</kbd> 맞음 · <kbd className="kbd !border-red-500/60 !text-red-300">X</kbd> <span className="text-red-300">기록 아님(지움)</span> ·
+              {' '}<kbd className="kbd">E</kbd> 고치기 · <kbd className="kbd">R</kbd> 다시 보기 · <kbd className="kbd">↓</kbd><kbd className="kbd">↑</kbd> 다음·이전 줄
+              <span className="text-ink-500"> — 연두색 띠가 있는 줄에 적용됩니다</span>
             </span>
             <span className="block mt-1 num text-ink-300">{scope} 검수 {reviewable - todoAll} / {reviewable} · 이 목록 남은 것 {list.length}개</span>
           </div>
@@ -266,11 +267,11 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
           const quick = (filter === 'fail' || filter === 'todo') && e.kind === 'pass' && !e.success && e.id >= 0
           const quickTodo = filter === 'todo' && !quick
           return (
-            <div key={e.id} className={cn((quick || quickTodo) && 'pb-2.5', filter === 'todo' && cur === e.id && 'bg-ink-850 shadow-[inset_3px_0_0_#c6f432]')}>
+            <div key={e.id} className={cn((quick || quickTodo) && 'pb-2.5', filter === 'todo' && cur === e.id && 'bg-volt/[0.07] shadow-[inset_6px_0_0_#c6f432] ring-1 ring-inset ring-volt/40')}>
             <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-850 group">
               <button onClick={() => open(e)} disabled={!onSeek}
                 className="flex items-center gap-3 flex-1 min-w-0 text-left disabled:cursor-default">
-                <span className="num text-xs text-ink-500 w-12 shrink-0">{fmtClock(e.t)}</span>
+                <span className={cn('num text-xs w-12 shrink-0', filter === 'todo' && cur === e.id ? 'text-volt font-semibold' : 'text-ink-500')}>{fmtClock(e.t)}</span>
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: t.color }} />
                 <span className="flex-1 min-w-0 text-sm truncate">
                   <span className="font-semibold text-ink-100">{playerName(players.get(e.player))}</span>{' '}
@@ -318,7 +319,7 @@ export default function EventReview({ matchId, result, players, onSeek, getVideo
                   onClick={() => { setEditing(e.id); setAdding(false) }}>
                   <Pencil className="w-3.5 h-3.5" />고치기
                 </button>
-                <button className="btn-ghost !py-1 !px-2.5 text-xs" disabled={busy}
+                <button className="btn-ghost !py-1 !px-2.5 text-xs ml-2 text-red-300 hover:!text-red-200 hover:!bg-red-500/10" disabled={busy}
                   onClick={() => reviewAndNext(e, { deleted: true }, '기록에서 뺐습니다')}>
                   <Trash2 className="w-3.5 h-3.5" />기록 아님
                 </button>
@@ -356,7 +357,7 @@ function QuickPassReview({ e, result, roster, busy, onSuccess, onConfirm, onNotP
       <button className={cn('btn-secondary !py-1 !px-2.5 text-xs', reviewed && 'opacity-60')} disabled={busy || reviewed} onClick={onConfirm}>
         <X className="w-3.5 h-3.5" />{reviewed ? '확인함' : '실패 맞음'}
       </button>
-      <button className="btn-ghost !py-1 !px-2.5 text-xs" disabled={busy} onClick={onNotPass}>패스 아님</button>
+      <button className="btn-ghost !py-1 !px-2.5 text-xs ml-2 text-red-300 hover:!text-red-200 hover:!bg-red-500/10" disabled={busy} onClick={onNotPass}>패스 아님</button>
     </div>
   )
 }
